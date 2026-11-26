@@ -1,0 +1,45 @@
+import cors from "cors";
+import express from "express";
+import { config } from "./config";
+import accrualRoutes from "./routes/accrualRoutes";
+import assistantRoutes from "./routes/assistantRoutes";
+import auditRoutes from "./routes/auditRoutes";
+import invoiceRoutes from "./routes/invoiceRoutes";
+import journalRoutes from "./routes/journalRoutes";
+import { HttpError } from "./types";
+
+const app = express();
+app.use(cors({ origin: config.frontendOrigin }));
+app.use(express.json({ limit: "1mb" }));
+
+function isDatabaseUnavailable(error: unknown): boolean {
+  if (error instanceof AggregateError) {
+    return error.errors.some(isDatabaseUnavailable);
+  }
+  if (typeof error === "object" && error !== null && "code" in error) {
+    return ["ECONNREFUSED", "08000", "08001", "08003", "08004", "08006", "57P03"].includes(String(error.code));
+  }
+  return false;
+}
+
+app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+app.use("/api/invoices", invoiceRoutes);
+app.use("/api/accruals", accrualRoutes);
+app.use("/api/assistant", assistantRoutes);
+app.use("/api/journals", journalRoutes);
+app.use("/api/audit-logs", auditRoutes);
+
+app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  if (error instanceof HttpError) {
+    res.status(error.status).json({ error: error.message });
+    return;
+  }
+  if (isDatabaseUnavailable(error)) {
+    res.status(503).json({ error: "PostgreSQL is unavailable. Start the database and verify DATABASE_URL in backend/.env." });
+    return;
+  }
+  console.error(error);
+  res.status(500).json({ error: "An unexpected server error occurred." });
+});
+
+export default app;

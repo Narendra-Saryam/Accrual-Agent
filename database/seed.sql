@@ -1,0 +1,26 @@
+INSERT INTO esker_invoices (
+  invoice_type, transaction_type, vendor_number, vendor_name, company_code,
+  invoice_number, invoice_date, currency, amount, gl_account,
+  gl_account_description, tax_code, goods_receipt, wbs, line_item_number,
+  invoice_status, verification_date, service_period_start, service_period_end,
+  confirmation_note
+) VALUES
+('Standard', 'Services', '100018', 'Microsoft Singapore Pte Ltd', 'CA01', 'MS-2026-1101', '2026-11-03', 'SGD', 4200.00, '610100', 'Software subscriptions', 'TX', NULL, 'PRJ-IT-01', 1, 'Pending approval', '2026-11-05', '2026-11-01', '2026-11-30', NULL),
+('Standard', 'Services', '100018', 'Microsoft Singapore Pte Ltd', 'CA01', 'MS-2026-1101', '2026-11-03', 'SGD', 1850.00, '610120', 'Cloud productivity services', 'TX', NULL, 'PRJ-IT-01', 2, 'Pending approval', '2026-11-05', '2026-11-01', '2026-11-30', NULL),
+('Standard', 'Services', '100018', 'Microsoft Singapore Pte Ltd', 'CA01', 'MS-2026-1101', '2026-11-03', 'SGD', 950.00, '610130', 'Technical support', 'TX', NULL, 'PRJ-IT-01', 3, 'Pending approval', '2026-11-05', '2026-11-01', '2026-11-30', NULL),
+('Standard', 'Professional services', '100027', 'Deloitte & Touche LLP', 'CA01', 'DT-884210', '2026-11-04', 'SGD', 7200.00, '620200', 'Consulting services', 'TX', NULL, 'PRJ-FIN-04', 1, 'Needs confirmation', '2026-11-08', '2026-11-01', '2026-11-30', 'Confirm engagement service period with Finance'),
+('Standard', 'Professional services', '100027', 'Deloitte & Touche LLP', 'CA01', 'DT-884210', '2026-11-04', 'SGD', 2800.00, '620210', 'Assurance services', 'TX', NULL, 'PRJ-FIN-04', 2, 'Needs confirmation', '2026-11-08', '2026-11-01', '2026-11-30', 'Confirm engagement service period with Finance'),
+('Standard', 'Telecommunications', '100041', 'Singtel Telecommunications Ltd', 'CA01', 'ST-202611-7712', '2026-11-07', 'SGD', 1380.00, '630100', 'Mobile and data services', 'TX', 'GR-CA01-7712', NULL, 1, 'Pending approval', '2026-11-09', '2026-11-01', '2026-11-30', NULL),
+('Standard', 'Telecommunications', '100041', 'Singtel Telecommunications Ltd', 'CA01', 'ST-202611-7712', '2026-11-07', 'SGD', 620.00, '630110', 'International call services', 'TX', 'GR-CA01-7712', NULL, 2, 'Pending approval', '2026-11-09', '2026-11-01', '2026-11-30', NULL),
+('Standard', 'Hardware', '100055', 'Cisco Systems Singapore Pte Ltd', 'CA01', 'CS-2026-4481', '2026-10-28', 'SGD', 5600.00, '640100', 'Network equipment', 'TX', 'GR-CA01-4481', 'PRJ-NET-02', 1, 'Already posted', '2026-10-30', '2026-10-01', '2026-10-31', NULL),
+('Standard', 'Support', '100055', 'Cisco Systems Singapore Pte Ltd', 'CA01', 'CS-2026-4481', '2026-10-28', 'SGD', 1400.00, '640120', 'Network support', 'TX', 'GR-CA01-4481', 'PRJ-NET-02', 2, 'Already posted', '2026-10-30', '2026-10-01', '2026-10-31', NULL),
+('Standard', 'Facilities', '100063', 'CBRE Pte Ltd', 'CA01', 'CB-2026-12108', '2026-12-02', 'SGD', 8900.00, '650100', 'Facilities management', 'TX', 'GR-CA01-12108', NULL, 1, 'Future period', '2026-12-04', '2026-12-01', '2026-12-31', NULL),
+('Standard', 'Facilities', '100063', 'CBRE Pte Ltd', 'CA01', 'CB-2026-12108', '2026-12-02', 'SGD', 3100.00, '650120', 'Building maintenance', 'TX', 'GR-CA01-12108', NULL, 2, 'Future period', '2026-12-04', '2026-12-01', '2026-12-31', NULL),
+('Standard', 'Professional services', '100074', 'KPMG Services Pte Ltd', 'CA01', 'KPMG-SG-66319', '2026-11-10', 'SGD', 4850.00, '620200', 'Consulting services', 'TX', NULL, 'PRJ-TAX-03', 1, 'Pending approval', '2026-11-12', '2026-11-01', '2026-11-30', NULL),
+('Standard', 'Professional services', '100074', 'KPMG Services Pte Ltd', 'CA01', 'KPMG-SG-66319', '2026-11-10', 'SGD', 2150.00, '620220', 'Tax advisory services', 'TX', NULL, 'PRJ-TAX-03', 2, 'Pending approval', '2026-11-12', '2026-11-01', '2026-11-30', NULL),
+('Standard', 'Cloud services', '100088', 'Amazon Web Services Singapore', 'CA01', 'AWS-INV-998721', '2026-11-12', 'SGD', 6400.00, '610140', 'Cloud infrastructure', 'TX', NULL, 'PRJ-CLD-07', 1, 'Needs confirmation', '2026-11-15', '2026-11-01', '2026-11-30', 'Confirm cloud usage service period with Finance'),
+('Standard', 'Cloud services', '100088', 'Amazon Web Services Singapore', 'CA01', 'AWS-INV-998721', '2026-11-12', 'SGD', 1800.00, '610145', 'Cloud data transfer', 'TX', NULL, 'PRJ-CLD-07', 2, 'Needs confirmation', '2026-11-15', '2026-11-01', '2026-11-30', 'Confirm cloud usage service period with Finance'),
+('Standard', 'Cloud services', '100088', 'Amazon Web Services Singapore', 'CA01', 'AWS-INV-998721', '2026-11-12', 'SGD', 900.00, '610150', 'Cloud support plan', 'TX', NULL, 'PRJ-CLD-07', 3, 'Needs confirmation', '2026-11-15', '2026-11-01', '2026-11-30', 'Confirm cloud usage service period with Finance'),
+('Standard', 'Logistics', '100096', 'DHL Express Singapore Pte Ltd', 'CA01', 'DHL-8800-2611', '2026-11-17', 'SGD', 760.00, '660100', 'Freight and delivery', 'TX', 'GR-CA01-8800', NULL, 1, 'Pending approval', '2026-11-19', '2026-11-01', '2026-11-30', NULL),
+('Standard', 'Logistics', '100096', 'DHL Express Singapore Pte Ltd', 'CA01', 'DHL-8800-2611', '2026-11-17', 'SGD', 240.00, '660110', 'Import handling charges', 'TX', 'GR-CA01-8800', NULL, 2, 'Pending approval', '2026-11-19', '2026-11-01', '2026-11-30', NULL)
+ON CONFLICT (invoice_number, line_item_number) DO NOTHING;
