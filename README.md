@@ -122,21 +122,23 @@ The backend permits invoice and journal reads to all four roles. Finance Users c
 
 ### Local authentication test
 
-Local authentication requires access to the deployed XSUAA instance and uses a local-only `default-env.json` for each process. If you need a service key for local testing, create it for the new instance; do not paste or print its credentials into chat or source control:
+Local authentication uses the correctly configured `accrual-management-xsuaa` instance created from `xs-security.json`. The older `accrual-xsuaa` instance has a different generated app name and shared tenant mode, so it does not match this application's scopes and localhost redirect configuration. The previously exposed key was revoked; create a fresh key for the correctly configured instance:
 
 ```powershell
 cf create-service-key accrual-management-xsuaa local-dev
+.\scripts\configure-local-xsuaa.ps1
 ```
 
-Use the returned XSUAA binding credentials to configure `VCAP_SERVICES` in `backend/default-env.json` and `approuter/default-env.json`. Add the router's `destinations` setting in `approuter/default-env.json` pointing `accrual-backend` to `http://localhost:4000` with `forwardAuthToken` enabled. These files are ignored by Git. Build the UI, then run the backend with `SERVE_FRONTEND=true` and start the Application Router:
+The helper reads the service key locally without printing it and creates `backend/default-env.json` and `approuter/default-env.json` with the same XSUAA binding. The router file also configures the `accrual-backend` destination at `http://localhost:4000` with `forwardAuthToken: true`. Both files are ignored by Git. Build the UI, then start the backend on port `4000`:
 
 ```powershell
 npm run build
 $env:SERVE_FRONTEND = "true"
+$env:PORT = "4000"
 npm --prefix backend start
 ```
 
-In another terminal:
+In another terminal, start the Application Router on port `5000`:
 
 ```powershell
 $env:NODE_ENV = "development"
