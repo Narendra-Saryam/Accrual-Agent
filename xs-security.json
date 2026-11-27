@@ -1,0 +1,88 @@
+{
+  "xsappname": "accrual-management-app",
+  "tenant-mode": "dedicated",
+  "scopes": [
+    {
+      "name": "$XSAPPNAME.FinanceUser",
+      "description": "Access the application as a Finance User"
+    },
+    {
+      "name": "$XSAPPNAME.FinanceApprover",
+      "description": "Approve accrual recommendations"
+    },
+    {
+      "name": "$XSAPPNAME.Admin",
+      "description": "Application Administrator"
+    },
+    {
+      "name": "$XSAPPNAME.Auditor",
+      "description": "View application audit information"
+    }
+  ],
+  "role-templates": [
+    {
+      "name": "FinanceUser",
+      "description": "Finance User",
+      "scope-references": [
+        "$XSAPPNAME.FinanceUser"
+      ]
+    },
+    {
+      "name": "FinanceApprover",
+      "description": "Finance Approver",
+      "scope-references": [
+        "$XSAPPNAME.FinanceApprover"
+      ]
+    },
+    {
+      "name": "Admin",
+      "description": "Application Administrator",
+      "scope-references": [
+        "$XSAPPNAME.Admin"
+      ]
+    },
+    {
+      "name": "Auditor",
+      "description": "Application Auditor",
+      "scope-references": [
+        "$XSAPPNAME.Auditor"
+      ]
+    }
+  ],
+  "role-collections": [
+    {
+      "name": "Accrual Finance User",
+      "description": "Create accrual recommendations and manage invoice evidence",
+      "role-template-references": [
+        "$XSAPPNAME.FinanceUser"
+      ]
+    },
+    {
+      "name": "Accrual Finance Approver",
+      "description": "Review and approve accrual journals",
+      "role-template-references": [
+        "$XSAPPNAME.FinanceApprover"
+      ]
+    },
+    {
+      "name": "Accrual Administrator",
+      "description": "Administer all accrual application functions",
+      "role-template-references": [
+        "$XSAPPNAME.Admin"
+      ]
+    },
+    {
+      "name": "Accrual Auditor",
+      "description": "View audit information and application records",
+      "role-template-references": [
+        "$XSAPPNAME.Auditor"
+      ]
+    }
+  ],
+  "oauth2-configuration": {
+    "redirect-uris": [
+      "http://localhost:5000/login/callback",
+      "https://*.cfapps.ap11.hana.ondemand.com/**"
+    ]
+  }
+}

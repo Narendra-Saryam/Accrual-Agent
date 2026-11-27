@@ -2,7 +2,7 @@
 
 Accrual-Agent is a full-stack Esker invoice accrual management demo. It includes a React + TypeScript + Vite frontend, an Express + TypeScript REST API, and a PostgreSQL schema with sample Esker invoice lines.
 
-The app simulates Esker data acquisition and SAP ERP posting. Optional AI predictions and invoice Q&A use SAP AI Core; they are advisory only and do not determine eligibility, approve, or post journals. The app does not include authentication or other accrual scenarios.
+The app simulates Esker data acquisition and SAP ERP posting. Optional AI predictions and invoice Q&A use SAP AI Core; they are advisory only and do not determine eligibility, approve, or post journals. The `mta.yaml` deployment uses SAP XSUAA and an Application Router for authentication and role-based API access.
 
 ## Requirements
 
@@ -57,7 +57,7 @@ npm --prefix frontend install
 npm run dev
 ```
 
-The API is available at `http://localhost:4000/api` and the Vite app at `http://localhost:5173`. Configure the frontend API URL with `VITE_API_URL` in `frontend/.env`; configure `PORT`, `DATABASE_URL`, `FRONTEND_ORIGIN` and optionally `ACCRUAL_LIABILITY_ACCOUNT` in `backend/.env`. The local database data persists between runs and is ignored by Git.
+The API is available at `http://localhost:4000/api` and the Vite app at `http://localhost:5173`. Configure `PORT`, `DATABASE_URL`, `FRONTEND_ORIGIN` and optionally `ACCRUAL_LIABILITY_ACCOUNT` in `backend/.env`. The API now requires XSUAA credentials and a valid token; for end-to-end local login, use the Application Router workflow below instead of calling the backend directly. The local database data persists between runs and is ignored by Git.
 
 ## SAP AI Core
 
@@ -82,6 +82,86 @@ Build both applications with:
 ```powershell
 npm run build
 ```
+
+## XSUAA authentication and Cloud Foundry deployment
+
+The MTA deploys the React frontend and Express API behind the SAP Application Router. XSUAA validates user sessions and JWTs; the backend independently validates forwarded JWTs and checks role scopes. The `PostgreSQL_DEV` service instance is referenced as an existing service by the MTA. Use a PostgreSQL service instance with that name in the target space, or update the resource name in `mta.yaml`.
+
+Install the Cloud MTA Build Tool (`mbt`) and the Cloud Foundry MultiApps CLI plugin, target the desired org and space, then build and deploy:
+
+```powershell
+cf target
+cf service PostgreSQL_DEV
+npm --prefix backend install
+npm --prefix frontend install
+npm run build
+mbt build -t mta_archives
+cf deploy mta_archives/accrual-management-app_1.0.0.mtar
+```
+
+The MTA creates the `accrual-management-xsuaa` service from `xs-security.json` and binds it to both apps; it also binds the existing `PostgreSQL_DEV` service to the backend. The existing `accrual-xsuaa` instance is left untouched because its reported generated `xsappname` and `shared` tenant mode do not match the application descriptor. XSUAA app names are fixed at service creation, and changing tenant mode can require replacing an instance. The XSUAA redirect allow-list includes the current `ap11` Cloud Foundry domain and the local router callback; replace the CF domain with the target landscape's domain when deploying elsewhere.
+
+The backend uses `@sap/xsenv` and `@sap/xssec` (with `@types/sap__xsenv` for TypeScript); the router uses `@sap/approuter`. Run the focused authorization test with `npm --prefix backend run test:authz`. For manual service creation outside the MTA:
+
+```powershell
+cf create-service xsuaa application accrual-management-xsuaa -c xs-security.json
+cf bind-service accrual-management-backend accrual-management-xsuaa
+cf bind-service accrual-management-backend PostgreSQL_DEV
+cf bind-service accrual-management-approuter accrual-management-xsuaa
+cf restage accrual-management-backend
+cf restage accrual-management-approuter
+```
+
+When binding manually, bind the backend to the existing PostgreSQL service as well. Keep XSUAA credentials in Cloud Foundry service bindings; do not place them in frontend variables or source files. The existing single-app `manifest.yml` binds XSUAA so the API does not start unsecured, but it does not provide an Application Router and is not the authenticated frontend deployment path. Use the MTA deployment for browser login.
+
+### BTP role collections
+
+`xs-security.json` declares the `FinanceUser`, `FinanceApprover`, `Admin` and `Auditor` role templates and matching role collections. After deployment, open the subaccount's **Security → Role Collections** page, open each `Accrual ...` collection, and assign the appropriate users or identity-provider groups. Then verify user assignments under **Security → Users**. The backend grants API access only when a validated XSUAA token contains one of the application's scopes.
+
+The backend permits invoice and journal reads to all four roles. Finance Users can upload invoices, propose accruals, create journals and record evidence. Finance Approvers can validate recommendations, approve/post/reverse journals, and use the assistant. Administrators can perform all actions. Auditors can read application records and audit logs, but cannot perform mutations; audit logs are restricted to Auditors and Administrators.
+
+### Local authentication test
+
+Local authentication requires access to the deployed XSUAA instance and uses a local-only `default-env.json` for each process. If you need a service key for local testing, create it for the new instance; do not paste or print its credentials into chat or source control:
+
+```powershell
+cf create-service-key accrual-management-xsuaa local-dev
+```
+
+Use the returned XSUAA binding credentials to configure `VCAP_SERVICES` in `backend/default-env.json` and `approuter/default-env.json`. Add the router's `destinations` setting in `approuter/default-env.json` pointing `accrual-backend` to `http://localhost:4000` with `forwardAuthToken` enabled. These files are ignored by Git. Build the UI, then run the backend with `SERVE_FRONTEND=true` and start the Application Router:
+
+```powershell
+npm run build
+$env:SERVE_FRONTEND = "true"
+npm --prefix backend start
+```
+
+In another terminal:
+
+```powershell
+$env:NODE_ENV = "development"
+$env:PORT = "5000"
+npm --prefix approuter start
+```
+
+Open `http://localhost:5000`; the router should redirect to the configured identity provider and return to the application after sign-in. Do not test by opening the backend port directly; API requests there require a valid XSUAA bearer token.
+
+### Authentication checks
+
+After deployment, open the Application Router URL in a private browser window to verify login. An unauthenticated API request must be rejected:
+
+```powershell
+curl.exe -i https://<application-router-host>/api/health
+```
+
+The router redirects browser sessions to sign-in; a direct unauthenticated backend API request returns `401`. A logged-in user without the required scope receives `403`. For each role collection, verify a permitted operation and the expected denied operations:
+
+- **Accrual Finance User:** invoice upload and journal creation permitted; approval and audit-log access return `403`.
+- **Accrual Finance Approver:** journal approval permitted; invoice upload and audit-log access return `403`.
+- **Accrual Administrator:** operational actions and audit-log access permitted.
+- **Accrual Auditor:** record and audit-log reads permitted; invoice upload, approval and other mutations return `403`.
+
+Use a valid record and request payload when testing operations that proceed beyond authorization; otherwise application-level validation can return its own `4xx` response.
 
 ## Workflow
 

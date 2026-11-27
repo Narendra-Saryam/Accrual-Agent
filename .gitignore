@@ -3,6 +3,8 @@ node_modules/
 **/dist/
 **/.env
 **/.env.local
+**/default-env.json
+mta_archives/
 frontend/.vite/
 backend/.local-db/
 *.log

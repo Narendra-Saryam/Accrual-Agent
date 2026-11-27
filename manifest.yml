@@ -1,0 +1,17 @@
+---
+applications:
+  - name: kuok-accrual-app
+    path: .
+    buildpacks:
+      - nodejs_buildpack
+    memory: 512M
+    disk_quota: 1G
+    instances: 1
+    routes:
+      - route: kuok--singapore--limited-devksl-3bk1u0k3-dev-kuok-accrual-app.cfapps.ap11.hana.ondemand.com
+    env:
+      NODE_ENV: production
+      SERVE_FRONTEND: "true"
+      FRONTEND_ORIGIN: https://kuok--singapore--limited-devksl-3bk1u0k3-dev-kuok-accrual-app.cfapps.ap11.hana.ondemand.com
+    services:
+      - accrual-xsuaa

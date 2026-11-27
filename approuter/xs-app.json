@@ -1,0 +1,13 @@
+{
+  "welcomeFile": "index.html",
+  "authenticationMethod": "route",
+  "routes": [
+    {
+      "source": "^/(.*)$",
+      "target": "/$1",
+      "destination": "accrual-backend",
+      "authenticationType": "xsuaa",
+      "csrfProtection": true
+    }
+  ]
+}

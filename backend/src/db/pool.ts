@@ -5,4 +5,4 @@ if (!config.databaseUrl) {
   throw new Error("DATABASE_URL must be configured.");
 }
 
-export const pool = new Pool({ connectionString: config.databaseUrl });
+export const pool = new Pool({ connectionString: config.databaseUrl, ssl: config.databaseSsl });

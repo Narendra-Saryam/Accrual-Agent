@@ -5,11 +5,14 @@
     "dev": "tsx watch src/server.ts",
     "db:dev": "tsx src/scripts/runLocalDb.ts",
     "build": "tsc",
+    "test:authz": "tsx --test src/middleware/authorization.test.ts",
     "test:aicore": "tsx src/scripts/testAicore.ts",
     "test:invoice-import": "tsx --test src/services/invoiceImport.service.test.ts",
     "start": "node dist/server.js"
   },
   "dependencies": {
+    "@sap/xsenv": "^6.2.2",
+    "@sap/xssec": "^4.16.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "exceljs": "^4.4.0",
@@ -25,6 +28,7 @@
     "@types/multer": "^2.3.0",
     "@types/node": "^22.10.2",
     "@types/pg": "^8.11.10",
+    "@types/sap__xsenv": "^3.3.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"
   },

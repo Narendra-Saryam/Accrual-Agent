@@ -1,10 +1,33 @@
 import type { AuditLog, Invoice, InvoiceImportResult, Journal, Prediction, ValidationResult } from "./types";
 
-const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:4000/api";
+const API_URL = import.meta.env.VITE_API_URL ?? (import.meta.env.DEV ? "http://localhost:4000/api" : "/api");
+let csrfTokenPromise: Promise<string> | undefined;
+
+async function getCsrfToken(): Promise<string> {
+  if (!csrfTokenPromise) {
+    csrfTokenPromise = fetch(`${API_URL}/health`, { headers: { "x-csrf-token": "Fetch" } })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`Could not establish an authenticated session (${response.status}).`);
+        const token = response.headers.get("x-csrf-token");
+        if (!token) throw new Error("The Application Router did not provide a CSRF token.");
+        return token;
+      })
+      .catch((error: unknown) => {
+        csrfTokenPromise = undefined;
+        throw error;
+      });
+  }
+  return csrfTokenPromise;
+}
 
 async function fetchApi(path: string, init?: RequestInit): Promise<Response> {
   try {
-    return await fetch(`${API_URL}${path}`, init);
+    const method = (init?.method ?? "GET").toUpperCase();
+    const headers = new Headers(init?.headers);
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+      headers.set("x-csrf-token", await getCsrfToken());
+    }
+    return await fetch(`${API_URL}${path}`, { ...init, headers });
   } catch (error) {
     if (error instanceof TypeError) {
       throw new Error(`Cannot reach the Accrual-Agent API at ${API_URL}. Start the backend and check DATABASE_URL and FRONTEND_ORIGIN.`);

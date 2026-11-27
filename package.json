@@ -7,6 +7,9 @@
     "dev:backend": "npm --prefix backend run dev",
     "dev:frontend": "npm --prefix frontend run dev",
     "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "start": "node backend/dist/server.js",
+    "db:init:pg": "node backend/dist/scripts/initPostgres.js",
+    "postinstall": "npm --prefix backend install --omit=dev",
     "test:aicore": "npm --prefix backend run test:aicore"
   },
   "devDependencies": {

@@ -1,6 +1,9 @@
 import cors from "cors";
 import express from "express";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { config } from "./config";
+import { authenticateRequest, requireApplicationRole } from "./middleware/auth";
 import accrualRoutes from "./routes/accrualRoutes";
 import assistantRoutes from "./routes/assistantRoutes";
 import auditRoutes from "./routes/auditRoutes";
@@ -11,6 +14,7 @@ import { HttpError } from "./types";
 const app = express();
 app.use(cors({ origin: config.frontendOrigin }));
 app.use(express.json({ limit: "1mb" }));
+app.use("/api", authenticateRequest, requireApplicationRole);
 
 function isDatabaseUnavailable(error: unknown): boolean {
   if (error instanceof AggregateError) {
@@ -28,6 +32,19 @@ app.use("/api/accruals", accrualRoutes);
 app.use("/api/assistant", assistantRoutes);
 app.use("/api/journals", journalRoutes);
 app.use("/api/audit-logs", auditRoutes);
+
+if (process.env.SERVE_FRONTEND === "true") {
+  const frontendDirectory = resolve(__dirname, "../../frontend/dist");
+  if (!existsSync(frontendDirectory)) throw new Error("The frontend build is missing.");
+  app.use(express.static(frontendDirectory));
+  app.get("*", (req, res, next) => {
+    if (req.path.startsWith("/api/")) {
+      next();
+      return;
+    }
+    res.sendFile(resolve(frontendDirectory, "index.html"));
+  });
+}
 
 app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   if (error instanceof HttpError) {

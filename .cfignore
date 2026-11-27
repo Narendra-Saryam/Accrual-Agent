@@ -1,0 +1,9 @@
+.git/
+.github/
+reference/
+**/node_modules/
+mta_archives/
+backend/.local-db/
+backend/.env
+frontend/.env
+*.xlsx
