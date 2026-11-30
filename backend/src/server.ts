@@ -3,7 +3,7 @@ import { config } from "./config";
 import { pool } from "./db/pool";
 
 const server = app.listen(config.port, () => {
-  console.log(`Accrual-Agent API listening on port ${config.port}`);
+  console.log(`KUOK Accrual API listening on port ${config.port}`);
 });
 
 const shutdown = () => {

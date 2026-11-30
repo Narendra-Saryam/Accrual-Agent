@@ -1,6 +1,6 @@
-# Accrual-Agent
+# KUOK Accrual
 
-Accrual-Agent is a full-stack Esker invoice accrual management demo. It includes a React + TypeScript + Vite frontend, an Express + TypeScript REST API, and a PostgreSQL schema with sample Esker invoice lines.
+KUOK Accrual is a full-stack Esker invoice accrual proof-of-concept. It includes a React + TypeScript + Vite frontend, an Express + TypeScript REST API, and a PostgreSQL schema with sample Esker invoice lines.
 
 The app simulates Esker data acquisition and SAP ERP posting. Optional AI predictions and invoice Q&A use SAP AI Core; they are advisory only and do not determine eligibility, approve, or post journals. The `mta.yaml` deployment uses SAP XSUAA and an Application Router for authentication and role-based API access.
 
@@ -32,6 +32,10 @@ The invoice worksheet should include vendor name, company code, invoice number, 
 Raw invoice statuses are preserved separately. "Paid", "Paid in full" and "Fully paid" lines are excluded from invoice listings and accrual proposals; "Pending payment" lines are mapped to **Pending approval**. Unknown source statuses are marked **Needs confirmation** so Finance can confirm eligibility. Credit and zero-value lines remain visible for review but cannot be allocated to an accrual journal. After import, company and currency filters are populated from the imported data; KPI totals are scoped to one currency at a time.
 
 The Dashboard invoice table includes the imported line fields and current eligibility details in a horizontally scrollable view, with 10 rows per page by default. The separate **Invoice Accruals** page opens directly to the **Acquire data** workflow step, with workbook upload and the full processing stepper available without a separate Start processing action. Proceed through validation, allocation, approval, simulated posting and completion from this page; the **Journal Documents** action remains available in its header.
+
+## Proof-of-concept boundaries
+
+The current workflow is a demo using uploaded Esker-style Excel data. It does not call an Esker API or connect to SAP HANA. AI predictions are advisory; Finance approval remains in the workflow, and posting and reversal create simulated records only. Use representative, non-sensitive workbook data for demonstrations. These boundaries preserve the current upload and review flow while leaving room to define and build production integrations after the PRD and API requirements are agreed.
 
 Re-apply `database/schema.sql` to an existing external PostgreSQL database before importing so the source-status and Excel date columns are added:
 
@@ -96,40 +100,40 @@ npm --prefix backend install
 npm --prefix frontend install
 npm run build
 mbt build -t mta_archives
-cf deploy mta_archives/accrual-management-app_1.0.0.mtar
+cf deploy mta_archives/kuok-accrual-app_1.0.0.mtar
 ```
 
-The MTA creates the `accrual-management-xsuaa` service from `xs-security.json` and binds it to both apps; it also binds the existing `PostgreSQL_DEV` service to the backend. The existing `accrual-xsuaa` instance is left untouched because its reported generated `xsappname` and `shared` tenant mode do not match the application descriptor. XSUAA app names are fixed at service creation, and changing tenant mode can require replacing an instance. The XSUAA redirect allow-list includes the current `ap11` Cloud Foundry domain and the local router callback; replace the CF domain with the target landscape's domain when deploying elsewhere.
+The MTA creates the `kuok-accrual-xsuaa` service from `xs-security.json` and binds it to both apps; it also binds the existing `PostgreSQL_DEV` service to the backend. The MTA module and XSUAA names have changed from `accrual-management-*` to `kuok-accrual-*`. Deploying this renamed MTA creates new Cloud Foundry apps and a new XSUAA service; it does not rename or remove the existing apps or service. Verify the new deployment and assign users to its new KUOK Accrual role collections before retiring any old resources. The existing `accrual-xsuaa` instance is left untouched because its reported generated `xsappname` and `shared` tenant mode do not match the application descriptor. XSUAA app names are fixed at service creation, and changing tenant mode can require replacing an instance. The XSUAA redirect allow-list includes the current `ap11` Cloud Foundry domain and the local router callback; replace the CF domain with the target landscape's domain when deploying elsewhere.
 
 The backend uses `@sap/xsenv` and `@sap/xssec` (with `@types/sap__xsenv` for TypeScript); the router uses `@sap/approuter`. Run the focused authorization test with `npm --prefix backend run test:authz`. For manual service creation outside the MTA:
 
 ```powershell
-cf create-service xsuaa application accrual-management-xsuaa -c xs-security.json
-cf bind-service accrual-management-backend accrual-management-xsuaa
-cf bind-service accrual-management-backend PostgreSQL_DEV
-cf bind-service accrual-management-approuter accrual-management-xsuaa
-cf restage accrual-management-backend
-cf restage accrual-management-approuter
+cf create-service xsuaa application kuok-accrual-xsuaa -c xs-security.json
+cf bind-service kuok-accrual-backend kuok-accrual-xsuaa
+cf bind-service kuok-accrual-backend PostgreSQL_DEV
+cf bind-service kuok-accrual-approuter kuok-accrual-xsuaa
+cf restage kuok-accrual-backend
+cf restage kuok-accrual-approuter
 ```
 
 When binding manually, bind the backend to the existing PostgreSQL service as well. Keep XSUAA credentials in Cloud Foundry service bindings; do not place them in frontend variables or source files. The existing single-app `manifest.yml` binds XSUAA so the API does not start unsecured, but it does not provide an Application Router and is not the authenticated frontend deployment path. Use the MTA deployment for browser login.
 
 ### BTP role collections
 
-`xs-security.json` declares the `FinanceUser`, `FinanceApprover`, `Admin` and `Auditor` role templates and matching role collections. After deployment, open the subaccount's **Security → Role Collections** page, open each `Accrual ...` collection, and assign the appropriate users or identity-provider groups. Then verify user assignments under **Security → Users**. The backend grants API access only when a validated XSUAA token contains one of the application's scopes.
+`xs-security.json` declares the `FinanceUser`, `FinanceApprover`, `Admin` and `Auditor` role templates and matching role collections. After deployment, open the subaccount's **Security → Role Collections** page, open each `KUOK Accrual ...` collection, and assign the appropriate users or identity-provider groups. Then verify user assignments under **Security → Users**. The backend grants API access only when a validated XSUAA token contains one of the application's scopes.
 
 The backend permits invoice and journal reads to all four roles. Finance Users can upload invoices, propose accruals, create journals and record evidence. Finance Approvers can validate recommendations, approve/post/reverse journals, and use the assistant. Administrators can perform all actions. Auditors can read application records and audit logs, but cannot perform mutations; audit logs are restricted to Auditors and Administrators.
 
 ### Local authentication test
 
-Local authentication uses the correctly configured `accrual-management-xsuaa` instance created from `xs-security.json`. The older `accrual-xsuaa` instance has a different generated app name and shared tenant mode, so it does not match this application's scopes and localhost redirect configuration. The previously exposed key was revoked; create a fresh key for the correctly configured instance:
+Local authentication uses the correctly configured `kuok-accrual-xsuaa` instance created from `xs-security.json`. The older `accrual-xsuaa` instance has a different generated app name and shared tenant mode, so it does not match this application's scopes and localhost redirect configuration. Create a fresh key for the correctly configured instance:
 
 ```powershell
-cf create-service-key accrual-management-xsuaa local-dev
+cf create-service-key kuok-accrual-xsuaa local-dev
 .\scripts\configure-local-xsuaa.ps1
 ```
 
-The helper reads the service key locally without printing it and creates `backend/default-env.json` and `approuter/default-env.json` with the same XSUAA binding. The router file also configures the `accrual-backend` destination at `http://localhost:4000` with `forwardAuthToken: true`. Both files are ignored by Git. Build the UI, then start the backend on port `4000`:
+The helper reads the service key locally without printing it and creates `backend/default-env.json` and `approuter/default-env.json` with the same XSUAA binding. The router file also configures the `kuok-accrual-backend` destination at `http://localhost:4000` with `forwardAuthToken: true`. Both files are ignored by Git. Build the UI, then start the backend on port `4000`:
 
 ```powershell
 npm run build
@@ -158,10 +162,10 @@ curl.exe -i https://<application-router-host>/api/health
 
 The router redirects browser sessions to sign-in; a direct unauthenticated backend API request returns `401`. A logged-in user without the required scope receives `403`. For each role collection, verify a permitted operation and the expected denied operations:
 
-- **Accrual Finance User:** invoice upload and journal creation permitted; approval and audit-log access return `403`.
-- **Accrual Finance Approver:** journal approval permitted; invoice upload and audit-log access return `403`.
-- **Accrual Administrator:** operational actions and audit-log access permitted.
-- **Accrual Auditor:** record and audit-log reads permitted; invoice upload, approval and other mutations return `403`.
+- **KUOK Accrual Finance User:** invoice upload and journal creation permitted; approval and audit-log access return `403`.
+- **KUOK Accrual Finance Approver:** journal approval permitted; invoice upload and audit-log access return `403`.
+- **KUOK Accrual Administrator:** operational actions and audit-log access permitted.
+- **KUOK Accrual Auditor:** record and audit-log reads permitted; invoice upload, approval and other mutations return `403`.
 
 Use a valid record and request payload when testing operations that proceed beyond authorization; otherwise application-level validation can return its own `4xx` response.
 

@@ -1,5 +1,5 @@
 {
-  "name": "accrual-agent",
+  "name": "kuok-accrual",
   "private": true,
   "scripts": {
     "dev": "concurrently -k -n db,api,web -c magenta,blue,green \"npm:dev:db\" \"npm:dev:backend\" \"npm:dev:frontend\"",

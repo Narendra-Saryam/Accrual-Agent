@@ -30,7 +30,7 @@ async function fetchApi(path: string, init?: RequestInit): Promise<Response> {
     return await fetch(`${API_URL}${path}`, { ...init, headers });
   } catch (error) {
     if (error instanceof TypeError) {
-      throw new Error(`Cannot reach the Accrual-Agent API at ${API_URL}. Start the backend and check DATABASE_URL and FRONTEND_ORIGIN.`);
+      throw new Error(`Cannot reach the KUOK Accrual API at ${API_URL}. Start the backend and check DATABASE_URL and FRONTEND_ORIGIN.`);
     }
     throw error;
   }

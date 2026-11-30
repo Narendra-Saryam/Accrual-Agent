@@ -1,10 +1,10 @@
 _schema-version: "3.3"
-ID: accrual-management-app
+ID: kuok-accrual-app
 version: 1.0.0
-description: Accrual-Agent with XSUAA authentication and authorization
+description: KUOK Accrual with XSUAA authentication and authorization
 
 modules:
-  - name: accrual-management-backend
+  - name: kuok-accrual-backend
     type: nodejs
     path: .
     parameters:
@@ -32,14 +32,14 @@ modules:
         - "frontend/.env"
         - "frontend/.env.*"
     requires:
-      - name: accrual-management-xsuaa
-      - name: accrual-postgresql
+      - name: kuok-accrual-xsuaa
+      - name: kuok-accrual-postgresql
     provides:
-      - name: accrual-backend
+      - name: kuok-accrual-backend-api
         properties:
           url: ${default-url}
 
-  - name: accrual-management-approuter
+  - name: kuok-accrual-approuter
     type: approuter.nodejs
     path: approuter
     parameters:
@@ -47,22 +47,22 @@ modules:
       memory: 256M
       disk-quota: 512M
     requires:
-      - name: accrual-management-xsuaa
-      - name: accrual-backend
+      - name: kuok-accrual-xsuaa
+      - name: kuok-accrual-backend-api
         group: destinations
         properties:
-          name: accrual-backend
+          name: kuok-accrual-backend
           url: ~{url}
           forwardAuthToken: true
 
 resources:
-  - name: accrual-management-xsuaa
+  - name: kuok-accrual-xsuaa
     type: org.cloudfoundry.managed-service
     parameters:
       service: xsuaa
       service-plan: application
       path: ./xs-security.json
-  - name: accrual-postgresql
+  - name: kuok-accrual-postgresql
     type: org.cloudfoundry.existing-service
     parameters:
       service-name: PostgreSQL_DEV

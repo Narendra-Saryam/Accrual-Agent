@@ -1,5 +1,5 @@
 {
-  "name": "accrual-management-approuter",
+  "name": "kuok-accrual-approuter",
   "private": true,
   "scripts": {
     "start": "node node_modules/@sap/approuter/approuter.js"

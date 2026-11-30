@@ -1,5 +1,5 @@
 {
-  "name": "accrual-agent-backend",
+  "name": "kuok-accrual-backend",
   "private": true,
   "scripts": {
     "dev": "tsx watch src/server.ts",

@@ -1,5 +1,5 @@
 {
-  "xsappname": "accrual-management-app",
+  "xsappname": "kuok-accrual-app",
   "tenant-mode": "dedicated",
   "scopes": [
     {
@@ -51,28 +51,28 @@
   ],
   "role-collections": [
     {
-      "name": "Accrual Finance User",
+      "name": "KUOK Accrual Finance User",
       "description": "Create accrual recommendations and manage invoice evidence",
       "role-template-references": [
         "$XSAPPNAME.FinanceUser"
       ]
     },
     {
-      "name": "Accrual Finance Approver",
+      "name": "KUOK Accrual Finance Approver",
       "description": "Review and approve accrual journals",
       "role-template-references": [
         "$XSAPPNAME.FinanceApprover"
       ]
     },
     {
-      "name": "Accrual Administrator",
+      "name": "KUOK Accrual Administrator",
       "description": "Administer all accrual application functions",
       "role-template-references": [
         "$XSAPPNAME.Admin"
       ]
     },
     {
-      "name": "Accrual Auditor",
+      "name": "KUOK Accrual Auditor",
       "description": "View audit information and application records",
       "role-template-references": [
         "$XSAPPNAME.Auditor"

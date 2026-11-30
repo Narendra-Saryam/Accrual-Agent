@@ -1,5 +1,5 @@
 param(
-  [string]$ServiceInstance = "accrual-management-xsuaa",
+  [string]$ServiceInstance = "kuok-accrual-xsuaa",
   [string]$ServiceKeyName = "local-dev"
 )
 
@@ -42,7 +42,7 @@ $routerConfig = @{
   VCAP_SERVICES = $vcapServices
   destinations = @(
     @{
-      name = "accrual-backend"
+      name = "kuok-accrual-backend"
       url = "http://localhost:4000"
       forwardAuthToken = $true
     }

@@ -5,7 +5,7 @@
     {
       "source": "^/(.*)$",
       "target": "/$1",
-      "destination": "accrual-backend",
+      "destination": "kuok-accrual-backend",
       "authenticationType": "xsuaa",
       "csrfProtection": true
     }
