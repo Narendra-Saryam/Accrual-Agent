@@ -9,7 +9,7 @@ async function main() {
   try {
     const schema = await readFile(resolve(__dirname, "../../../database/schema.sql"), "utf8");
     await database.exec(schema);
-    server = new PGLiteSocketServer({ db: database, host: "127.0.0.1", port: 5432 });
+    server = new PGLiteSocketServer({ db: database, host: "127.0.0.1", port: 5432, maxConnections: 10 });
     await server.start();
     console.log("Local PostgreSQL-compatible database ready on 127.0.0.1:5432.");
 

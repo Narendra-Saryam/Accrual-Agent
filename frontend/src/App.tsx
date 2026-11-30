@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Link, NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { Link, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { api } from "./api";
 import type { AuditLog, Invoice, Journal, Prediction, ValidationResult } from "./types";
 
@@ -17,6 +17,29 @@ function useInvoiceMonthRangePublisher() {
   const publish = useContext(InvoiceMonthRangeContext);
   if (!publish) throw new Error("Invoice month range must be used inside the application shell.");
   return publish;
+}
+
+const lastUploadKey = "accrualAgent.lastUploadAt";
+const sidebarCollapsedKey = "accrualAgent.sidebarCollapsed";
+type LastUploadPublisher = () => void;
+const LastUploadContext = createContext<LastUploadPublisher | null>(null);
+
+function useLastUploadPublisher() {
+  const publish = useContext(LastUploadContext);
+  if (!publish) throw new Error("Last upload must be used inside the application shell.");
+  return publish;
+}
+
+function formatUploadTimestamp(value: number | null) {
+  if (!value) return "25 Nov 2026, 07:12";
+  return new Intl.DateTimeFormat("en-SG", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(new Date(value));
 }
 
 function formatInvoiceMonthRange(startDate?: string | null, endDate?: string | null): string {
@@ -56,15 +79,21 @@ function Icon({ name }: { name: string }) {
     upload: "M12 15V3 M7 8l5-5 5 5 M4 19v2h16v-2",
     chevron: "M9 18l6-6-6-6",
     close: "M18 6 6 18 M6 6l12 12",
+    settings: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z",
+    info: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 16v-4 M12 8h.01",
+    logout: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9",
+    trash: "M3 6h18 M8 6V4h8v2 M19 6l-1 14H6L5 6 M10 11v5 M14 11v5",
+    collapse: "M3 6h12 M3 12h12 M3 18h12 M21 8l-4 4 4 4",
+    expand: "M3 6h12 M3 12h12 M3 18h12 M17 8l4 4-4 4",
   };
   return <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name] ?? paths.grid} /></svg>;
 }
 
-function Sidebar() {
+function Sidebar({ collapsed }: { collapsed: boolean }) {
   const location = useLocation();
   const activeInvoices = location.pathname === "/";
   const nav = (to: string, label: string, icon: string, active: boolean) => (
-    <NavLink key={`${to}-${label}`} to={to} className={`side-link ${active ? "active" : ""}`}>
+    <NavLink key={`${to}-${label}`} to={to} title={label} className={`side-link ${active ? "active" : ""}`}>
       <Icon name={icon} /><span>{label}</span>
     </NavLink>
   );
@@ -75,29 +104,25 @@ function Sidebar() {
     ["/audit", "Audit Trail", "audit"],
   ];
   return (
-    <aside className="sidebar">
-      <Link to="/" className="brand">
-        <span className="brand-mark"><img src="/kuok-logo.png" alt="" /></span>
-        <span><strong>KUOK</strong><small>ACCRUAL AGENT</small></span>
-      </Link>
+    <aside className={`sidebar ${collapsed ? "sidebar-collapsed" : ""}`}>
       <div className="side-section">WORKSPACE</div>
       {nav("/", "Dashboard", "grid", activeInvoices)}
       {nav("/esker-invoices", "Invoice Accruals", "receipt", location.pathname === "/esker-invoices")}
       <div className="side-section side-section-spaced">OTHER SCENARIOS</div>
       {["PO Term Contract Accruals", "Non-PO Utility Accruals", "Retention Sum Accruals", "Season Parking"].map((item) =>
-        <div className="side-link disabled-link" key={item}><span className="small-nav-icon">◦</span><span>{item}</span><span className="coming">Soon</span></div>
+        <div className="side-link disabled-link" key={item} title={item}><span className="small-nav-icon">◦</span><span>{item}</span><span className="coming">Soon</span></div>
       )}
       <div className="side-section side-section-spaced">MONITORING</div>
       {monitoring.map(([to, label, icon]) => nav(to, label, icon, location.pathname === to))}
       <div className="sidebar-bottom">
         <div className="environment-tag"><span className="live-dot" /> SIMULATION ENVIRONMENT</div>
-        <div className="profile"><div className="avatar">JL</div><div><b>Jamie Lee</b><small>Finance Controller</small></div><span className="profile-more">···</span></div>
+        <div className="profile"><div className="avatar">KB</div><div><b>Kuok Btp</b><small>kuok.btp@mark9solutions.com</small></div><span className="profile-more">···</span></div>
       </div>
     </aside>
   );
 }
 
-function Topbar({ invoiceMonthRange }: { invoiceMonthRange: string }) {
+function Topbar({ lastUploadAt, sidebarCollapsed, onToggleSidebar }: { lastUploadAt: number | null; sidebarCollapsed: boolean; onToggleSidebar: () => void }) {
   const location = useLocation();
   const [profileOpen, setProfileOpen] = useState(false);
   const profileRef = useRef<HTMLDivElement>(null);
@@ -126,21 +151,49 @@ function Topbar({ invoiceMonthRange }: { invoiceMonthRange: string }) {
     "/audit": "Audit Trail",
   };
   return <header className="topbar">
-    <div className="breadcrumbs"><span>Workspace</span><Icon name="chevron" /><strong>{pageTitles[location.pathname] ?? "Dashboard"}</strong></div>
-    <div className="top-actions">{invoiceMonthRange && <span className="invoice-date-chip" aria-label={`Invoice dates ${invoiceMonthRange}`}><span className="live-dot" />{invoiceMonthRange}</span>}<button className="icon-button" aria-label="Notifications"><Icon name="bell" /><i /></button><div className="top-profile" ref={profileRef}>
-      <button className="top-avatar" aria-label="Open profile menu" aria-haspopup="dialog" aria-expanded={profileOpen} onClick={() => setProfileOpen((open) => !open)}>JL</button>
+    <div className="topbar-left">
+      <div className="topbar-brand">
+        <button type="button" className="sidebar-toggle" onClick={onToggleSidebar} aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"} aria-expanded={!sidebarCollapsed} title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}><Icon name={sidebarCollapsed ? "expand" : "collapse"} /></button>
+        <Link to="/" className="brand">
+          <span className="brand-mark"><img src="/kuok-logo.png" alt="" /></span>
+          <span><strong>KUOK</strong><small>ACCRUAL AGENT</small></span>
+        </Link>
+      </div>
+      <div className="breadcrumbs"><span>Workspace</span><Icon name="chevron" /><strong>{pageTitles[location.pathname] ?? "Dashboard"}</strong></div>
+    </div>
+    <div className="top-actions"><span className="invoice-date-chip" aria-label={`Last Upload: Data ${formatUploadTimestamp(lastUploadAt)}`}><Icon name="upload" />Last Upload: Data {formatUploadTimestamp(lastUploadAt)}</span><button className="icon-button" aria-label="Notifications"><Icon name="bell" /><i /></button><div className="top-profile" ref={profileRef}>
+      <button className="top-avatar" aria-label="Open profile menu" aria-haspopup="dialog" aria-expanded={profileOpen} onClick={() => setProfileOpen((open) => !open)}>KB</button>
       {profileOpen && <section className="profile-menu" role="dialog" aria-label="Profile menu">
-        <div className="profile-menu-identity"><div className="profile-menu-avatar">JL</div><div><strong>Jamie Lee</strong><small>Finance Controller</small></div></div>
-        <div className="profile-menu-section"><span>Role</span><div className="profile-role-list"><span>Finance Controller</span></div></div>
-        <div className="profile-menu-note">Simulation environment · no sign-in required</div>
-        <div className="profile-menu-footer"><button onClick={() => setProfileOpen(false)}><Icon name="close" />Close</button></div>
+        <div className="profile-menu-identity"><div className="profile-menu-avatar">KB</div><div><strong>Kuok Btp</strong><small>kuok.btp@mark9solutions.com</small></div></div>
+        <div className="profile-menu-actions">
+          <button onClick={() => setProfileOpen(false)}><Icon name="settings" />Setting</button>
+          <button onClick={() => setProfileOpen(false)}><Icon name="info" />About</button>
+        </div>
+        <div className="profile-menu-footer"><button onClick={() => setProfileOpen(false)}><Icon name="logout" />Log out</button></div>
       </section>}
     </div></div>
   </header>;
 }
 
 function Shell({ children }: { children: React.ReactNode }) {
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem(sidebarCollapsedKey) === "true");
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((current) => {
+      const next = !current;
+      localStorage.setItem(sidebarCollapsedKey, String(next));
+      return next;
+    });
+  }, []);
   const [invoiceMonthRange, setInvoiceMonthRange] = useState(() => localStorage.getItem(invoiceMonthRangeKey) ?? "");
+  const [lastUploadAt, setLastUploadAt] = useState<number | null>(() => {
+    const stored = localStorage.getItem(lastUploadKey);
+    return stored ? Number(stored) : null;
+  });
+  const publishLastUpload = useCallback<LastUploadPublisher>(() => {
+    const uploadedAt = Date.now();
+    setLastUploadAt(uploadedAt);
+    localStorage.setItem(lastUploadKey, String(uploadedAt));
+  }, []);
   const publishInvoiceMonthRange = useCallback<InvoiceMonthRangePublisher>((range, source) => {
     if (source === "loaded" && localStorage.getItem(invoiceMonthRangeKey)) return;
     setInvoiceMonthRange(range);
@@ -152,7 +205,12 @@ function Shell({ children }: { children: React.ReactNode }) {
   const [chatAnswer, setChatAnswer] = useState("");
   const [chatError, setChatError] = useState("");
   const [chatBusy, setChatBusy] = useState(false);
-  const suggestedQuestion = "Why is the DHL invoice excluded from the November proposal?";
+  const suggestedQuestions = [
+    "How many invoices are pending approval?",
+    "What is the current workflow state?",
+    "Which lines need Finance confirmation?",
+    "Show invoices for J.O.L. Environmental",
+  ];
   const ask = async (event: React.FormEvent) => {
     event.preventDefault();
     setChatError("");
@@ -167,23 +225,28 @@ function Shell({ children }: { children: React.ReactNode }) {
       setChatBusy(false);
     }
   };
-  return <InvoiceMonthRangeContext.Provider value={publishInvoiceMonthRange}><div className="app-shell"><Sidebar /><main className="main-area"><Topbar invoiceMonthRange={invoiceMonthRange} />{children}</main>
+  const clearChat = () => {
+    setChatQuestion("");
+    setChatAnswer("");
+    setChatError("");
+  };
+  return <InvoiceMonthRangeContext.Provider value={publishInvoiceMonthRange}><LastUploadContext.Provider value={publishLastUpload}><div className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}><Topbar lastUploadAt={lastUploadAt} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} /><Sidebar collapsed={sidebarCollapsed} /><main className="main-area">{children}</main>
     <button className="assistant-fab" onClick={() => setAssistantOpen((open) => !open)} aria-label="Open assistant"><span>✦</span></button>
     {assistantOpen && <section className="assistant-chat" role="dialog" aria-modal="false" aria-labelledby="assistant-title">
-      <header className="assistant-chat-header"><div><span className="assistant-spark">✦</span><div><b id="assistant-title">Accrual assistant</b><small>Answers from invoice data</small></div></div><button className="icon-button" onClick={() => setAssistantOpen(false)} aria-label="Close assistant"><Icon name="close" /></button></header>
+      <header className="assistant-chat-header"><div><span className="assistant-spark">✦</span><div><b id="assistant-title">Accrual assistant</b><small>Answers from invoice data</small></div></div><div className="assistant-chat-actions"><button className="icon-button" onClick={clearChat} aria-label="Clear chat" title="Clear chat" disabled={chatBusy || (!chatQuestion && !chatAnswer && !chatError)}><Icon name="trash" /></button><button className="icon-button" onClick={() => setAssistantOpen(false)} aria-label="Close assistant"><Icon name="close" /></button></div></header>
       <div className="assistant-chat-body">
-        <p className="assistant-welcome">Ask about invoice lines and their rule-engine eligibility.</p>
-        <button className="suggested-question" onClick={() => setChatQuestion(suggestedQuestion)}>{suggestedQuestion}</button>
+        <p className="assistant-welcome">Ask about invoices, approvals, journals, or the current workflow state.</p>
+        {suggestedQuestions.map((question) => <button key={question} className="suggested-question" onClick={() => setChatQuestion(question)}>{question}</button>)}
         {chatBusy && <p className="assistant-status">Checking invoice data…</p>}
         {chatError && <p className="assistant-error" role="alert">{chatError}</p>}
         {chatAnswer && <p className="assistant-answer">{chatAnswer}</p>}
       </div>
       <form className="assistant-input-row" onSubmit={ask}>
-        <input aria-label="Ask about invoices" value={chatQuestion} onChange={(event) => setChatQuestion(event.target.value)} placeholder="Ask about an invoice…" maxLength={1000} />
+        <input aria-label="Ask about invoices" value={chatQuestion} onChange={(event) => setChatQuestion(event.target.value)} placeholder="Ask about invoices, approvals or journal state…" maxLength={1000} />
         <button className="button button-primary" disabled={chatBusy || !chatQuestion.trim()} type="submit">{chatBusy ? "…" : "Ask"}</button>
       </form>
     </section>}
-  </div></InvoiceMonthRangeContext.Provider>;
+  </div></LastUploadContext.Provider></InvoiceMonthRangeContext.Provider>;
 }
 
 function PageTitle({ eyebrow, title, description, actions }: { eyebrow: string; title: string; description: string; actions?: React.ReactNode }) {
@@ -256,7 +319,9 @@ function InvoiceDialog({ invoice, onClose }: { invoice: Invoice; onClose: () => 
 
 function Dashboard() {
   const publishInvoiceMonthRange = useInvoiceMonthRangePublisher();
+  const publishLastUpload = useLastUploadPublisher();
   const location = useLocation();
+  const navigate = useNavigate();
   const routeState = location.state as { showImportedData?: boolean; importMessage?: string } | null;
   const showImportedData = routeState?.showImportedData === true;
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -275,6 +340,7 @@ function Dashboard() {
   const [currency, setCurrency] = useState(showImportedData ? "" : "SGD");
   const [selected, setSelected] = useState<Invoice | null>(null);
   const uploadInput = useRef<HTMLInputElement>(null);
+  const tableRef = useRef<HTMLElement>(null);
   const requestVersion = useRef(0);
   const initialScopeChecked = useRef(false);
   const refresh = () => {
@@ -306,6 +372,7 @@ function Dashboard() {
     setUploading(true);
     try {
       const result = await api.uploadInvoiceWorkbook(file);
+      publishLastUpload();
       publishInvoiceMonthRange(formatInvoiceMonthRange(result.invoiceDateStart, result.invoiceDateEnd), "uploaded");
       setCompany("");
       setVendor("");
@@ -334,6 +401,14 @@ function Dashboard() {
     event.target.value = "";
     if (file) void uploadWorkbook(file);
   };
+  const showTileRecords = (nextTab: string, nextStatus: string) => {
+    setTab(nextTab);
+    setStatus(nextStatus);
+    setQuery("");
+    setVendor("");
+    setPage(1);
+    window.requestAnimationFrame(() => tableRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
   const companies = [...new Set(invoices.map((invoice) => invoice.company_code))].sort();
   const currencies = [...new Set(invoices.map((invoice) => invoice.currency))].sort();
   const companyInvoices = invoices.filter((invoice) => !company || invoice.company_code === company);
@@ -342,7 +417,7 @@ function Dashboard() {
     if (company && invoice.company_code !== company) return false;
     if (currency && invoice.currency !== currency) return false;
     if (vendor && invoice.vendor_name !== vendor) return false;
-    if (status && invoice.eligibility_status !== status) return false;
+    if (status === "Excluded" ? !["Already posted", "Future period"].includes(invoice.eligibility_status) : status && invoice.eligibility_status !== status) return false;
     if (tab === "Pending approval" && invoice.eligibility_status !== "Pending approval") return false;
     if (tab === "Needs review" && !["Needs confirmation", "Future period"].includes(invoice.eligibility_status)) return false;
     if (query && !`${invoice.invoice_number} ${invoice.vendor_name} ${invoice.vendor_number}`.toLowerCase().includes(query.toLowerCase())) return false;
@@ -377,12 +452,12 @@ function Dashboard() {
     {importMessage && <div className="success-banner" role="status">✓ {importMessage}</div>}
     <div className="context-row"><div className="context-left"><span className="context-badge"><span className="live-dot" /> DATA SOURCE&nbsp; <b>Esker · Imported</b></span><span className="context-updated">Upload an Esker .xlsx export to refresh the dashboard</span></div><span className="context-right">Amounts shown in <b>{currency || "all currencies"}</b></span></div>
     <section className="kpi-grid">
-      <KpiCard label="Pending approval" value={pending.toString()} meta="Invoices ready for review" color="blue" icon="receipt" />
-      <KpiCard label="Potential accrual value" value={potentialValue} meta={`${potentialLineCount} eligible line${potentialLineCount === 1 ? "" : "s"} · totals kept separate by currency`} color="purple" icon="journal" valueClass="kpi-value-multi" />
-      <KpiCard label="Awaiting confirmation" value={awaiting.toString()} meta="Service period needs review" color="amber" icon="reconcile" />
-      <KpiCard label="Already posted / excluded" value={excluded.toString()} meta="Posted or future period" color="green" icon="audit" />
+      <KpiCard label="Pending approval" value={pending.toString()} meta="Invoices ready for review" color="blue" icon="receipt" onClick={() => showTileRecords("Pending approval", "")} />
+      <KpiCard label="Potential accrual value" value={potentialValue} meta={`${potentialLineCount} eligible line${potentialLineCount === 1 ? "" : "s"} · totals kept separate by currency`} color="purple" icon="journal" valueClass="kpi-value-multi" onClick={() => navigate("/esker-invoices", { state: { workflowStep: 2, period } })} />
+      <KpiCard label="Awaiting confirmation" value={awaiting.toString()} meta="Service period needs review" color="amber" icon="reconcile" onClick={() => showTileRecords("Needs review", "Needs confirmation")} />
+      <KpiCard label="Already posted / excluded" value={excluded.toString()} meta="Posted or future period" color="green" icon="audit" onClick={() => showTileRecords("All invoices", "Excluded")} />
     </section>
-    <section className="table-card">
+    <section className="table-card" ref={tableRef}>
       <div className="table-heading"><div><h2>Invoice lines</h2><p>Review and manage invoices received from Esker</p></div><div className="table-actions"><input ref={uploadInput} className="file-input-hidden" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={handleWorkbookSelection} /><button className="button button-outline button-compact" disabled={uploading} onClick={() => uploadInput.current?.click()}><Icon name="upload" />{uploading ? "Importing…" : "Upload Excel"}</button></div></div>
       <div className="table-toolbar">
         <div className="tabs">{["All invoices", "Pending approval", "Needs review"].map((name) => <button key={name} onClick={() => setTab(name)} className={`tab ${tab === name ? "selected" : ""}`}>{name}<span>{name === "All invoices" ? scopedInvoices.length : name === "Pending approval" ? pendingCount : needsReviewCount}</span></button>)}</div>
@@ -391,7 +466,7 @@ function Dashboard() {
           <select aria-label="Company code" value={company} onChange={(e) => setCompany(e.target.value)}><option value="">All company codes</option>{companies.map((item) => <option key={item}>{item}</option>)}</select>
           <select aria-label="Currency" value={currency} onChange={(e) => setCurrency(e.target.value)}><option value="">All currencies</option>{currencies.map((item) => <option key={item}>{item}</option>)}</select>
           <select aria-label="Vendor" value={vendor} onChange={(e) => setVendor(e.target.value)}><option value="">All vendors</option>{vendors.map((item) => <option key={item}>{item}</option>)}</select>
-          <select aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)}><option value="">All statuses</option>{["Pending approval", "Needs confirmation", "Already posted", "Future period"].map((item) => <option key={item}>{item}</option>)}</select>
+          <select aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)}><option value="">All statuses</option>{["Pending approval", "Needs confirmation", "Already posted", "Future period", "Excluded"].map((item) => <option key={item}>{item}</option>)}</select>
           <select aria-label="Accrual period" value={period} onChange={(e) => setPeriod(e.target.value)}><option value="2026-11">Nov 2026</option><option value="2026-12">Dec 2026</option></select>
         </div>
       </div>
@@ -413,12 +488,15 @@ function InvoiceAccruals() {
   </div>;
 }
 
-function KpiCard({ label, value, meta, color, icon, valueClass = "" }: { label: string; value: React.ReactNode; meta: string; color: string; icon: string; valueClass?: string }) {
-  return <div className="kpi-card"><div className="kpi-top"><span>{label}</span><span className={`kpi-icon ${color}`}><Icon name={icon} /></span></div><div className={`kpi-value ${valueClass}`}>{value}</div><div className="kpi-meta"><span className={`kpi-marker ${color}`} />{meta}</div></div>;
+function KpiCard({ label, value, meta, color, icon, valueClass = "", onClick }: { label: string; value: React.ReactNode; meta: string; color: string; icon: string; valueClass?: string; onClick?: () => void }) {
+  const content = <><div className="kpi-top"><span>{label}</span><span className={`kpi-icon ${color}`}><Icon name={icon} /></span></div><div className={`kpi-value ${valueClass}`}>{value}</div><div className="kpi-meta"><span className={`kpi-marker ${color}`} />{meta}</div></>;
+  if (!onClick) return <div className="kpi-card">{content}</div>;
+  return <button type="button" className="kpi-card kpi-card-action" onClick={onClick}>{content}</button>;
 }
 
 function Workflow({ embedded = false }: { embedded?: boolean }) {
   const publishInvoiceMonthRange = useInvoiceMonthRangePublisher();
+  const publishLastUpload = useLastUploadPublisher();
   const location = useLocation();
   const routeState = location.state as { workflowStep?: number; companyCode?: string; currency?: string; period?: string } | null;
   const requestedStep = routeState?.workflowStep;
@@ -454,6 +532,7 @@ function Workflow({ embedded = false }: { embedded?: boolean }) {
   };
   const uploadExcel = (file: File) => run(async () => {
     const result = await api.uploadInvoiceWorkbook(file);
+    publishLastUpload();
     publishInvoiceMonthRange(formatInvoiceMonthRange(result.invoiceDateStart, result.invoiceDateEnd), "uploaded");
     setImportMessage(`${result.importedCount} lines imported or updated from ${result.sheet}; ${result.protectedRows} posted or journal-linked lines were left unchanged. Paid records are excluded from invoice and accrual views.`);
     const rows = await api.invoices(period);
@@ -507,6 +586,23 @@ function Workflow({ embedded = false }: { embedded?: boolean }) {
   const toggle = (id: string, checked: boolean) => {
     setLowConfidenceConfirmed(false);
     setSelected((current) => checked ? [...current, id] : current.filter((value) => value !== id));
+  };
+  const canOpenStep = (index: number) => {
+    if (index === 0) return true;
+    if (index === 1) return invoices.length > 0 || validation !== null;
+    if (index === 2) return validation !== null || invoices.length > 0;
+    if (index === 3) return journal !== null;
+    if (index === 4) return journal?.status === "Approved" || journal?.status === "Posted";
+    if (index === 5) return journal?.status === "Posted";
+    return false;
+  };
+  const goToStep = (index: number) => {
+    if (index < 0 || index >= steps.length || index === step) return;
+    if (index === 2 && !validation) {
+      if (invoices.length) void validate();
+      return;
+    }
+    if (canOpenStep(index)) setStep(index);
   };
   const selectedTotal = validation?.lines.filter((line) => selected.includes(line.id)).reduce((sum, line) => sum + line.amount, 0) ?? 0;
   const remainingEligibleAmount = validation?.lines
@@ -621,18 +717,44 @@ function Workflow({ embedded = false }: { embedded?: boolean }) {
     void hydrateRequestedStep();
     return () => { active = false; };
   }, [requestedStep, routeState?.companyCode, routeState?.currency, routeState?.period, publishInvoiceMonthRange]);
+  useEffect(() => {
+    if (requestedStep !== undefined) return;
+    let active = true;
+    const loadUploadedRecords = async () => {
+      try {
+        const rows = await api.invoices(periodDefault);
+        if (!active) return;
+        setInvoices(rows);
+        publishInvoiceMonthRange(invoiceMonthRangeFromRows(rows), "loaded");
+        if (!rows.length) return;
+        const selectedCompany = rows.some((invoice) => invoice.company_code === companyCode) ? companyCode : rows[0]?.company_code;
+        if (!selectedCompany) return;
+        const companyRows = rows.filter((invoice) => invoice.company_code === selectedCompany);
+        const selectedCurrency = companyRows.some((invoice) => invoice.currency === currency) ? currency : companyRows[0]?.currency;
+        if (!selectedCurrency) return;
+        setCompanyCode(selectedCompany);
+        setCurrency(selectedCurrency);
+        const result = await api.validate({ period: periodDefault, companyCode: selectedCompany, currency: selectedCurrency });
+        if (active) setValidation(result);
+      } catch (loadError) {
+        if (active) setError(loadError instanceof Error ? loadError.message : "Uploaded invoice lines could not be loaded.");
+      }
+    };
+    void loadUploadedRecords();
+    return () => { active = false; };
+  }, []);
 
   return <div className={embedded ? "workflow-page workflow-embedded" : "page-content workflow-page"}>
     {!embedded && <PageTitle eyebrow="PROCESSING / ESKER ACCRUAL" title="Accrual processing" description="Move verified invoice lines through the close process and create a balanced journal." actions={<Link className="button button-outline" to="/" state={importMessage ? { showImportedData: true, importMessage } : undefined}>{importMessage ? "View uploaded data" : "← Back to invoices"}</Link>} />}
     {error && <ErrorBanner message={error} onClose={() => setError("")} />}
     {importMessage && <div className="success-banner" role="status">✓ {importMessage}</div>}
     <section className="workflow-card">
-      <div className="stepper">{steps.map((label, index) => <div key={label} className={`step ${index === step ? "current" : index < step ? "done" : ""}`}><div className="step-circle">{index < step ? "✓" : index + 1}</div><span>{label}</span>{index < steps.length - 1 && <div className="step-connector" />}</div>)}</div>
+      <div className="stepper">{steps.map((label, index) => <button key={label} type="button" className={`step ${index === step ? "current" : index < step ? "done" : ""}`} onClick={() => goToStep(index)} disabled={index === step || !canOpenStep(index)} title={`Go to ${label}`}><div className="step-circle">{index < step ? "✓" : index + 1}</div><span>{label}</span>{index < steps.length - 1 && <div className="step-connector" />}</button>)}</div>
       <div className="workflow-body">
         {step === 0 && <div className="workflow-panel"><div className="panel-icon blue"><Icon name="upload" /></div><div className="panel-eyebrow">STEP 1 · ACQUIRE DATA</div><h2>Upload invoice data</h2><p>Select an Excel workbook to import invoice lines.</p><div className="acquire-actions"><input ref={workflowFileInput} className="file-input-hidden" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={handleWorkflowFile} /><button className="button button-primary" disabled={busy} onClick={() => workflowFileInput.current?.click()}><Icon name="upload" />{busy ? "Importing…" : "Upload Excel"}</button></div></div>}
         {step === 1 && <div className="workflow-panel"><div className="panel-icon blue"><Icon name="audit" /></div><div className="panel-eyebrow">STEP 2 · VALIDATE</div><h2>Data acquired successfully</h2><p>{scopedInvoiceCount} Esker invoice lines are available for company {companyCode} in {currency}. Run validation to check mandatory fields, currency, period and duplicates.</p><div className="check-list"><span><b>Source</b> Excel upload <StatusPill status="Loaded" /></span><span><b>Accrual period</b> {period} <StatusPill status="Ready" /></span><span><b>Currency</b> {currency} <StatusPill status="Ready" /></span></div><button className="button button-primary" disabled={busy} onClick={validate}>{busy ? "Validating…" : "Run validation"} <span>→</span></button></div>}
-        {step === 2 && validation && <div className="allocation-panel">
-          <div className="allocation-heading"><div><div className="panel-eyebrow">STEP 3 · ALLOCATE</div><h2>Select invoice lines for this journal</h2><p>Needs-confirmation lines can only be included after Finance confirms the service period.</p><button className="button button-outline predict-button" disabled={predicting || busy || !validation.lines.some((line) => line.eligible)} onClick={predict}><span>✦</span>{predicting ? "Predicting…" : Object.keys(predictions).length ? "Refresh predictions" : "Predict with AI"}</button></div><div className="allocation-total"><small>SELECTED TOTAL</small><b>{money(selectedTotal, currency)}</b><span>{selected.length} line{selected.length === 1 ? "" : "s"} selected</span></div></div>
+        {(step === 0 || step === 2) && validation && <div className={`allocation-panel ${step === 0 ? "acquire-allocation" : ""}`}>
+          <div className="allocation-heading"><div><div className="panel-eyebrow">{step === 0 ? "PREDICT / ALLOCATE" : "STEP 3 · ALLOCATE"}</div><h2>{step === 0 ? "Uploaded invoice lines" : "Select invoice lines for this journal"}</h2><p>Needs-confirmation lines can only be included after Finance confirms the service period.</p><button className="button button-outline predict-button" disabled={predicting || busy || !validation.lines.some((line) => line.eligible)} onClick={predict}><span>✦</span>{predicting ? "Predicting…" : Object.keys(predictions).length ? "Refresh predictions" : "Predict with AI"}</button></div><div className="allocation-total"><small>SELECTED TOTAL</small><b>{money(selectedTotal, currency)}</b><span>{selected.length} line{selected.length === 1 ? "" : "s"} selected</span></div></div>
           <div className="table-wrap allocation-table-wrap"><table className="invoice-table allocation-table"><thead><tr><th></th><th>INVOICE / VENDOR</th><th>GL ACCOUNT</th><th>STATUS</th><th>AMOUNT</th><th>PREDICTED AMOUNT</th><th>CONFIDENCE</th><th>REASON</th></tr></thead><tbody>{validation.lines.map((line) => {
             const invoice = invoiceById.get(line.id);
             const prediction = predictions[line.id];
@@ -643,9 +765,14 @@ function Workflow({ embedded = false }: { embedded?: boolean }) {
           {selectedHasLowConfidence && <label className="low-confidence-check"><input type="checkbox" checked={lowConfidenceConfirmed} onChange={(event) => setLowConfidenceConfirmed(event.target.checked)} />I have reviewed the selected Low-confidence AI predictions and will make the final decision manually.</label>}
           <div className="allocation-footer"><span><StatusPill status={`${validation.lines.filter((line) => line.eligible).length} eligible`} /><span className="muted-copy">· {validation.lines.filter((line) => line.awaitingConfirmation).length} need confirmation · {validation.lines.filter((line) => !line.eligible && !line.awaitingConfirmation).length} excluded</span></span><button className="button button-primary" disabled={busy || selected.length === 0 || (selectedHasLowConfidence && !lowConfidenceConfirmed) || selected.some((id) => validation.lines.find((line) => line.id === id)?.awaitingConfirmation && !confirmed.includes(id))} onClick={create}>{busy ? "Preparing…" : "Create journal"} <span>→</span></button></div>
         </div>}
-        {step === 3 && journal && <div className="approval-panel"><div className="panel-eyebrow">STEP 4 · FINANCE APPROVAL</div><div className="approval-heading"><div><h2>Review journal proposal</h2><p>Company {companyCode} · {journal.period} · {journal.lines?.length ?? selected.length} invoice lines</p></div><StatusPill status={journal.status} /></div><div className="table-wrap"><table className="invoice-table journal-table"><thead><tr><th>ACCOUNT</th><th>DESCRIPTION</th><th>INVOICE</th><th>DEBIT ({currency})</th><th>CREDIT ({currency})</th></tr></thead><tbody>{journal.lines?.map((line, index) => <tr key={`${line.invoiceId}-${index}`}><td>{line.glAccount}<small className="secondary-line">Expense</small></td><td>{line.glDescription}</td><td>{line.invoiceNumber}</td><td className="amount-cell">{money(line.amount, currency)}</td><td>—</td></tr>)}<tr className="journal-credit"><td>219900</td><td>Accrual liability</td><td>—</td><td>—</td><td className="amount-cell">{money(journal.total_amount, currency)}</td></tr></tbody><tfoot><tr><td colSpan={3}>Journal total</td><td className="amount-cell">{money(journal.total_amount, currency)}</td><td className="amount-cell">{money(journal.total_amount, currency)}</td></tr></tfoot></table></div><div className="approval-actions"><button className="button button-outline danger-outline" disabled={busy} onClick={returnForCorrection}>Return for correction</button><button className="button button-primary" disabled={busy} onClick={approve}>{busy ? "Approving…" : "Approve journal"} <span>→</span></button></div></div>}
-        {step === 4 && journal && <div className="workflow-panel"><div className="panel-icon purple"><Icon name="journal" /></div><div className="panel-eyebrow">STEP 5 · SIMULATED SAP POSTING</div><h2>Journal approved and ready to post</h2><p>Journal {journal.id.slice(0, 8)} is approved. Posting simulates the SAP document creation for this demo.</p><div className="post-summary"><span><small>JOURNAL TOTAL</small><b>{money(journal.total_amount, currency)}</b></span><span><small>DEBIT / CREDIT</small><b>Balanced</b></span><span><small>PERIOD</small><b>{journal.period}</b></span></div><button className="button button-primary" disabled={busy} onClick={post}>{busy ? "Posting…" : "Simulate SAP posting"} <span>→</span></button></div>}
+        {step === 3 && journal && <div className="approval-panel"><div className="panel-eyebrow">STEP 4 · FINANCE APPROVAL</div><div className="approval-heading"><div><h2>Review journal proposal</h2><p>Company {companyCode} · {journal.period} · {journal.lines?.length ?? selected.length} invoice lines</p></div><StatusPill status={journal.status} /></div><div className="table-wrap"><table className="invoice-table journal-table"><thead><tr><th>ACCOUNT</th><th>DESCRIPTION</th><th>INVOICE</th><th>DEBIT ({currency})</th><th>CREDIT ({currency})</th></tr></thead><tbody>{journal.lines?.map((line, index) => <tr key={`${line.invoiceId}-${index}`}><td>{line.glAccount}<small className="secondary-line">Expense</small></td><td>{line.glDescription}</td><td>{line.invoiceNumber}</td><td className="amount-cell">{money(line.amount, currency)}</td><td>—</td></tr>)}<tr className="journal-credit"><td>219900</td><td>Accrual liability</td><td>—</td><td>—</td><td className="amount-cell">{money(journal.total_amount, currency)}</td></tr></tbody><tfoot><tr><td colSpan={3}>Journal total</td><td className="amount-cell">{money(journal.total_amount, currency)}</td><td className="amount-cell">{money(journal.total_amount, currency)}</td></tr></tfoot></table></div><div className="approval-actions"><button className="button button-outline danger-outline" disabled={busy || journal.status !== "Draft"} onClick={returnForCorrection}>Return for correction</button><button className="button button-primary" disabled={busy || journal.status !== "Draft"} onClick={approve}>{busy ? "Approving…" : "Approve journal"} <span>→</span></button></div></div>}
+        {step === 4 && journal && <div className="workflow-panel"><div className="panel-icon purple"><Icon name="journal" /></div><div className="panel-eyebrow">STEP 5 · SIMULATED SAP POSTING</div><h2>Journal approved and ready to post</h2><p>Journal {journal.id.slice(0, 8)} is approved. Posting simulates the SAP document creation for this demo.</p><div className="post-summary"><span><small>JOURNAL TOTAL</small><b>{money(journal.total_amount, currency)}</b></span><span><small>DEBIT / CREDIT</small><b>Balanced</b></span><span><small>PERIOD</small><b>{journal.period}</b></span></div><button className="button button-primary" disabled={busy || journal.status !== "Approved"} onClick={post}>{busy ? "Posting…" : "Simulate SAP posting"} <span>→</span></button></div>}
         {step === 5 && journal && <div className="complete-panel"><div className="complete-icon">✓</div><div className="panel-eyebrow">STEP 6 · COMPLETED</div><h2>Accrual posted successfully</h2><p>The journal has been simulated as a posted SAP document. Download the GL lines for review.</p>        <div className="posted-document"><span><small>SAP DOCUMENT NUMBER</small><b>{journal.document_number}</b></span><span><small>JOURNAL TOTAL</small><b>{money(journal.total_amount, currency)}</b></span><span><small>PERIOD</small><b>{journal.period}</b></span><span><small>REMAINING ELIGIBLE</small><b>{money(remainingEligibleAmount, currency)}</b></span></div><div className="complete-actions"><button className="button button-outline" onClick={downloadGl}><Icon name="download" /> Download GL CSV</button><button className="button button-primary" onClick={nextBatch}><Icon name="plus" /> Select more invoices</button></div><div className="history-list"><h3>Journal history</h3>{history.slice(0, 5).map((item) => <div className="history-item" key={item.id}><div><b>{item.document_number ?? `Draft ${item.id.slice(0, 8)}`}</b><small>{item.period} · {item.line_count ?? 0} lines</small></div><StatusPill status={item.status} /><strong>{money(item.total_amount, item.currency)}</strong></div>)}</div></div>}
+      </div>
+      <div className="workflow-nav">
+        <button className="button button-outline" disabled={step === 0} onClick={() => goToStep(step - 1)}>← Previous</button>
+        <span>Step {step + 1} of {steps.length}</span>
+        <button className="button button-primary" disabled={step >= steps.length - 1 || !canOpenStep(step + 1)} onClick={() => goToStep(step + 1)}>Next →</button>
       </div>
     </section>
   </div>;

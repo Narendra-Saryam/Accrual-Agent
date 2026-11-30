@@ -5,5 +5,7 @@ reference/
 mta_archives/
 backend/.local-db/
 backend/.env
+backend/default-env.json
+approuter/default-env.json
 frontend/.env
 *.xlsx

@@ -2,6 +2,7 @@ import { HttpError } from "../types";
 import { AiCoreError, chatCompletion } from "./aicore.service";
 import { validateAccrual } from "./accrualService";
 import { listInvoices } from "./invoiceService";
+import { listJournals } from "./journalService";
 
 type AssistantInput = { question?: unknown; invoiceId?: unknown };
 type InvoiceRecord = Awaited<ReturnType<typeof listInvoices>>[number];
@@ -84,6 +85,22 @@ function selectRelevantInvoices(
   };
 }
 
+function countBy<T>(items: T[], key: (item: T) => string): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const item of items) {
+    const value = key(item);
+    counts[value] = (counts[value] ?? 0) + 1;
+  }
+  return counts;
+}
+
+function amountsByCurrency(items: InvoiceRecord[]): Record<string, number> {
+  return items.reduce<Record<string, number>>((totals, invoice) => {
+    totals[invoice.currency] = Number(((totals[invoice.currency] ?? 0) + invoice.amount).toFixed(2));
+    return totals;
+  }, {});
+}
+
 export async function askAssistant(input: AssistantInput): Promise<{ answer: string }> {
   if (typeof input.question !== "string" || !input.question.trim() || input.question.length > 1000) {
     throw new HttpError(400, "Question is required and must be 1,000 characters or fewer.");
@@ -95,15 +112,10 @@ export async function askAssistant(input: AssistantInput): Promise<{ answer: str
   const question = input.question.trim();
   const invoiceId = typeof input.invoiceId === "string" ? input.invoiceId : undefined;
   const period = periodFromQuestion(question);
-  const invoices = await listInvoices({ period });
-  const selection = selectRelevantInvoices(invoices, question, invoiceId);
-  if (invoiceId && !selection.records.length) throw new HttpError(404, "Invoice line not found.");
-  if (!selection.records.length) {
-    return { answer: `I couldn't find invoice records matching that question in the database for ${period}.` };
-  }
+  const [invoices, journals] = await Promise.all([listInvoices({ period }), listJournals()]);
 
   const scopes = new Map<string, { companyCode: string; currency: string }>();
-  for (const invoice of selection.records) {
+  for (const invoice of invoices) {
     const key = `${invoice.company_code}\u0000${invoice.currency}`;
     if (!scopes.has(key)) scopes.set(key, { companyCode: invoice.company_code, currency: invoice.currency });
   }
@@ -113,12 +125,62 @@ export async function askAssistant(input: AssistantInput): Promise<{ answer: str
     for (const line of validation.lines) ruleResults.set(line.id, line);
   }
 
+  const selection = selectRelevantInvoices(invoices, question, invoiceId);
+  if (invoiceId && !selection.records.length) throw new HttpError(404, "Invoice line not found.");
+
+  const ruleStatus = (invoice: InvoiceRecord) => ruleResults.get(invoice.id)?.status ?? invoice.eligibility_status;
+  const pending = invoices.filter((invoice) => ruleStatus(invoice) === "Pending approval");
+  const awaitingConfirmation = invoices.filter((invoice) => ruleResults.get(invoice.id)?.awaitingConfirmation ?? false);
+  const eligible = invoices.filter((invoice) => ruleResults.get(invoice.id)?.eligible ?? false);
+  const allocated = invoices.filter((invoice) => invoice.allocated === true);
+  const latestJournal = journals[0];
+  const journalLabel = latestJournal ? latestJournal.document_number ?? `JRN-${latestJournal.id.slice(0, 8)}` : undefined;
+  const currentState = !latestJournal
+    ? "No accrual journal has been created yet."
+    : latestJournal.status === "Draft"
+      ? `Journal ${journalLabel} is in Draft and awaiting Finance approval.`
+      : latestJournal.status === "Approved"
+        ? `Journal ${journalLabel} is approved and ready for simulated SAP posting.`
+        : latestJournal.status === "Posted"
+          ? `Journal ${journalLabel} is posted as SAP document ${latestJournal.document_number}.`
+          : `Latest journal ${journalLabel} has status ${latestJournal.status}.`;
+
+  const recordsForContext = selection.records.length ? selection.records : invoices.slice(0, maxContextRecords);
   const databaseContext = {
     period,
+    summary: {
+      total_invoice_lines: invoices.length,
+      total_amount_by_currency: amountsByCurrency(invoices),
+      counts_by_status: countBy(invoices, ruleStatus),
+      pending_approval: { lines: pending.length, amount_by_currency: amountsByCurrency(pending) },
+      needs_confirmation: { lines: awaitingConfirmation.length, amount_by_currency: amountsByCurrency(awaitingConfirmation) },
+      eligible_for_accrual: { lines: eligible.length, amount_by_currency: amountsByCurrency(eligible) },
+      allocated_to_journals: allocated.length,
+      unallocated: invoices.length - allocated.length,
+      company_codes: [...new Set(invoices.map((invoice) => invoice.company_code))].sort(),
+      currencies: [...new Set(invoices.map((invoice) => invoice.currency))].sort(),
+    },
+    workflow: {
+      current_state: currentState,
+      total_journals: journals.length,
+      counts_by_status: countBy(journals, (journal) => journal.status),
+      recent_journals: journals.slice(0, 10).map((journal) => ({
+        document_number: journal.document_number ?? `JRN-${journal.id.slice(0, 8)}`,
+        status: journal.status,
+        period: journal.period,
+        company_code: journal.company_code,
+        currency: journal.currency,
+        total_amount: journal.total_amount,
+        line_count: journal.line_count,
+        evidence_verified: journal.evidence_verified,
+        created_at: journal.created_at,
+      })),
+    },
     matching_record_count: selection.matchCount,
-    records_in_context: selection.records.length,
-    records_truncated: selection.matchCount > selection.records.length,
-    records: selection.records.map((invoice) => {
+    records_in_context: recordsForContext.length,
+    records_are_sample: selection.records.length === 0 && invoices.length > 0,
+    records_truncated: selection.matchCount > recordsForContext.length,
+    records: recordsForContext.map((invoice) => {
       const rule = ruleResults.get(invoice.id);
       return {
         invoice_number: invoice.invoice_number,
@@ -146,11 +208,11 @@ export async function askAssistant(input: AssistantInput): Promise<{ answer: str
     const answer = await chatCompletion([
       {
         role: "system",
-        content: "Answer using only the supplied database records. The eligibility_status, eligibility_reason, eligible, and awaiting_confirmation fields are authoritative results from the accrual rule engine; never override them. Use exact invoice numbers and line numbers when identifying records. If the context is truncated, say that only a subset is shown. If the records do not answer the question, say so. Do not approve, allocate, or post invoices.",
+        content: "You are the Accrual-Agent assistant. Answer using only the supplied database context. The summary block contains exact counts and amounts computed from the database for the stated period; use it for questions about how many invoices, totals, pending approvals, confirmation needs, and allocation. The workflow block contains journal state for the current close; use it for questions about the current state, approvals, postings, or document numbers. The records array lists matching or sample invoice lines; use exact invoice numbers and line numbers. eligibility_status, eligibility_reason, eligible, and awaiting_confirmation come from the authoritative accrual rule engine; never override them. If records_are_sample or records_truncated is true, say that only a subset of lines is shown. If the context does not answer the question, say so. Do not approve, allocate, or post invoices. Keep answers concise and concrete.",
       },
       {
         role: "user",
-        content: `Database records:\n${JSON.stringify(databaseContext)}\n\nQuestion:\n${question}`,
+        content: `Database context:\n${JSON.stringify(databaseContext)}\n\nQuestion:\n${question}`,
       },
     ]);
     return { answer };
