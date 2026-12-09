@@ -8,9 +8,12 @@
     "test:authz": "tsx --test src/middleware/authorization.test.ts",
     "test:aicore": "tsx src/scripts/testAicore.ts",
     "test:invoice-import": "tsx --test src/services/invoiceImport.service.test.ts",
+    "test:term-contract": "tsx --test src/services/termContractRules.test.ts src/services/termContractImport.service.test.ts",
     "start": "node dist/server.js"
   },
   "dependencies": {
+    "@sap-cloud-sdk/connectivity": "^4.10.0",
+    "@sap-cloud-sdk/http-client": "^4.10.0",
     "@sap/xsenv": "^6.2.2",
     "@sap/xssec": "^4.16.0",
     "cors": "^2.8.5",
@@ -29,6 +32,7 @@
     "@types/node": "^22.10.2",
     "@types/pg": "^8.11.10",
     "@types/sap__xsenv": "^3.3.2",
+    "jszip": "^3.10.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"
   },

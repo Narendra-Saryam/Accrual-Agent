@@ -1,7 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { api } from "./api";
-import type { AuditLog, Invoice, Journal, Prediction, ValidationResult } from "./types";
+import type {
+  AuditLog,
+  EditableInvoiceFields,
+  Invoice,
+  Journal,
+  Prediction,
+  TermContractRecommendation,
+  TermContractResult,
+  ValidationResult,
+} from "./types";
 
 const money = (value: number, currency = "SGD") =>
   new Intl.NumberFormat("en-SG", { style: "currency", currency, maximumFractionDigits: 2 }).format(value);
@@ -83,6 +92,7 @@ function Icon({ name }: { name: string }) {
     info: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 16v-4 M12 8h.01",
     logout: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9",
     trash: "M3 6h18 M8 6V4h8v2 M19 6l-1 14H6L5 6 M10 11v5 M14 11v5",
+    edit: "M12 20h9 M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z",
     collapse: "M3 6h12 M3 12h12 M3 18h12 M21 8l-4 4 4 4",
     expand: "M3 6h12 M3 12h12 M3 18h12 M17 8l4 4-4 4",
   };
@@ -109,7 +119,8 @@ function Sidebar({ collapsed }: { collapsed: boolean }) {
       {nav("/", "Dashboard", "grid", activeInvoices)}
       {nav("/esker-invoices", "Invoice Accruals", "receipt", location.pathname === "/esker-invoices")}
       <div className="side-section side-section-spaced">OTHER SCENARIOS</div>
-      {["PO Term Contract Accruals", "Non-PO Utility Accruals", "Retention Sum Accruals", "Season Parking"].map((item) =>
+      {nav("/term-contract-accruals", "PO Term Contract Accruals", "receipt", location.pathname === "/term-contract-accruals")}
+      {["Non-PO Utility Accruals", "Retention Sum Accruals", "Season Parking"].map((item) =>
         <div className="side-link disabled-link" key={item} title={item}><span className="small-nav-icon">◦</span><span>{item}</span><span className="coming">Soon</span></div>
       )}
       <div className="side-section side-section-spaced">MONITORING</div>
@@ -124,6 +135,7 @@ function Sidebar({ collapsed }: { collapsed: boolean }) {
 
 function Topbar({ lastUploadAt, sidebarCollapsed, onToggleSidebar }: { lastUploadAt: number | null; sidebarCollapsed: boolean; onToggleSidebar: () => void }) {
   const location = useLocation();
+  const navigate = useNavigate();
   const [profileOpen, setProfileOpen] = useState(false);
   const profileRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -144,11 +156,13 @@ function Topbar({ lastUploadAt, sidebarCollapsed, onToggleSidebar }: { lastUploa
   const pageTitles: Record<string, string> = {
     "/": "Dashboard",
     "/esker-invoices": "Invoice Accruals",
+    "/term-contract-accruals": "PO Term Contract Accruals",
     "/workflow": "Processing workflow",
     "/journals": "Journal Documents",
     "/reconciliation": "Reconciliation",
     "/reversal": "Reversal Center",
     "/audit": "Audit Trail",
+    "/settings": "Settings",
   };
   return <header className="topbar">
     <div className="topbar-left">
@@ -166,7 +180,7 @@ function Topbar({ lastUploadAt, sidebarCollapsed, onToggleSidebar }: { lastUploa
       {profileOpen && <section className="profile-menu" role="dialog" aria-label="Profile menu">
         <div className="profile-menu-identity"><div className="profile-menu-avatar">KB</div><div><strong>Kuok Btp</strong><small>kuok.btp@mark9solutions.com</small></div></div>
         <div className="profile-menu-actions">
-          <button onClick={() => setProfileOpen(false)}><Icon name="settings" />Setting</button>
+          <button onClick={() => { setProfileOpen(false); navigate("/settings"); }}><Icon name="settings" />Setting</button>
           <button onClick={() => setProfileOpen(false)}><Icon name="info" />About</button>
         </div>
         <div className="profile-menu-footer"><button onClick={() => setProfileOpen(false)}><Icon name="logout" />Log out</button></div>
@@ -276,14 +290,14 @@ const fieldLabels: Record<string, string> = {
   vendor_name: "Vendor name", company_code: "Company code", invoice_number: "Invoice number",
   invoice_date: "Invoice date", currency: "Currency", amount: "Line amount", gl_account: "GL account",
   gl_account_description: "GL account description", tax_code: "Tax code", goods_receipt: "Goods receipt",
-  wbs: "WBS element", line_item_number: "Line item number", invoice_status: "Invoice status",
+  wbs: "WBS element", cost_center: "Cost center", line_item_number: "Line item number", invoice_status: "Invoice status",
   source_invoice_status: "Source invoice status", verification_date: "Verification date",
   erp_integration_date: "ERP integration date", submitted_at: "Date/time submitted",
   service_period_start: "Service period start",
   service_period_end: "Service period end", confirmation_note: "Confirmation note",
 };
 
-function InvoiceDialog({ invoice, onClose }: { invoice: Invoice; onClose: () => void }) {
+function InvoiceDialog({ invoice, onClose, onEdit }: { invoice: Invoice; onClose: () => void; onEdit?: () => void }) {
   const [prediction, setPrediction] = useState<Prediction | null>(null);
   const [predictionLoading, setPredictionLoading] = useState(true);
   const [predictionError, setPredictionError] = useState("");
@@ -312,9 +326,180 @@ function InvoiceDialog({ invoice, onClose }: { invoice: Invoice; onClose: () => 
         if (key === "submitted_at" && value) value = new Date(String(value)).toLocaleString("en-SG");
         return <div className="detail-item" key={key}><small>{fieldLabels[key]}</small><b>{value === null || value === "" ? "—" : String(value)}</b></div>;
       })}</div>
-      <footer className="modal-footer"><button className="button button-outline" onClick={onClose}>Close</button></footer>
+      <footer className="modal-footer">{onEdit && invoice.invoice_status !== "Already posted" && !invoice.allocated && <button className="button button-outline" onClick={onEdit}><Icon name="edit" /> Edit invoice</button>}<button className="button button-outline" onClick={onClose}>Close</button></footer>
     </section>
   </div>;
+}
+
+const invoiceEditFields: { key: keyof EditableInvoiceFields; label: string; type: string; required?: boolean; step?: string }[] = [
+  { key: "invoice_type", label: fieldLabels.invoice_type, type: "text", required: true },
+  { key: "transaction_type", label: fieldLabels.transaction_type, type: "text", required: true },
+  { key: "vendor_number", label: fieldLabels.vendor_number, type: "text", required: true },
+  { key: "vendor_name", label: fieldLabels.vendor_name, type: "text", required: true },
+  { key: "company_code", label: fieldLabels.company_code, type: "text", required: true },
+  { key: "invoice_number", label: fieldLabels.invoice_number, type: "text", required: true },
+  { key: "invoice_date", label: fieldLabels.invoice_date, type: "date", required: true },
+  { key: "currency", label: fieldLabels.currency, type: "text", required: true },
+  { key: "amount", label: fieldLabels.amount, type: "number", required: true, step: "0.01" },
+  { key: "gl_account", label: fieldLabels.gl_account, type: "text", required: true },
+  { key: "gl_account_description", label: fieldLabels.gl_account_description, type: "text" },
+  { key: "tax_code", label: fieldLabels.tax_code, type: "text" },
+  { key: "goods_receipt", label: fieldLabels.goods_receipt, type: "text" },
+  { key: "wbs", label: fieldLabels.wbs, type: "text" },
+  { key: "cost_center", label: fieldLabels.cost_center, type: "text", required: true },
+  { key: "line_item_number", label: fieldLabels.line_item_number, type: "number", required: true, step: "1" },
+  { key: "source_invoice_status", label: fieldLabels.source_invoice_status, type: "text" },
+  { key: "verification_date", label: fieldLabels.verification_date, type: "date" },
+  { key: "erp_integration_date", label: fieldLabels.erp_integration_date, type: "date" },
+  { key: "submitted_at", label: fieldLabels.submitted_at, type: "datetime-local" },
+  { key: "service_period_start", label: fieldLabels.service_period_start, type: "date" },
+  { key: "service_period_end", label: fieldLabels.service_period_end, type: "date" },
+  { key: "confirmation_note", label: fieldLabels.confirmation_note, type: "text" },
+];
+
+function localDateTimeValue(value: string | null) {
+  if (!value) return "";
+  const parsed = new Date(value);
+  if (!Number.isFinite(parsed.getTime())) return "";
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
+}
+
+function invoiceEditValue(invoice: Invoice, key: keyof EditableInvoiceFields, type: string) {
+  const value = invoice[key];
+  return type === "datetime-local" ? localDateTimeValue(typeof value === "string" ? value : null) : value === null ? "" : String(value);
+}
+
+function InvoiceEditDialog({ invoice, onClose, onSaved }: { invoice: Invoice; onClose: () => void; onSaved: (invoice: Invoice) => void }) {
+  const [draft, setDraft] = useState<Record<string, string>>(() => Object.fromEntries(
+    invoiceEditFields.map(({ key, type }) => [key, invoiceEditValue(invoice, key, type)]),
+  ));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const hasChanges = invoiceEditFields.some(({ key, type }) => (draft[key] ?? "") !== invoiceEditValue(invoice, key, type));
+  const save = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      const updates = Object.fromEntries(invoiceEditFields.filter(({ key, type }) => (
+        (draft[key] ?? "") !== invoiceEditValue(invoice, key, type)
+      )).map(({ key, type }) => {
+        const value = draft[key] ?? "";
+        return [key, type === "number" ? Number(value) : key === "submitted_at" && value ? new Date(value).toISOString() : value];
+      })) as EditableInvoiceFields;
+      const updatedInvoice = await api.updateInvoice(invoice.id, updates);
+      await onSaved(updatedInvoice);
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "The invoice changes could not be saved.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) onClose(); }}>
+    <section className="modal invoice-edit-modal" role="dialog" aria-modal="true" aria-labelledby="invoice-edit-title">
+      <header className="modal-header"><div><div className="eyebrow">EDIT INVOICE LINE</div><h2 id="invoice-edit-title">{invoice.invoice_number}</h2><p>{invoice.vendor_name} · Line {invoice.line_item_number}</p></div><button type="button" className="icon-button" onClick={onClose} aria-label="Close dialog" disabled={saving}><Icon name="close" /></button></header>
+      <form onSubmit={save}>
+        <div className="invoice-edit-grid">{invoiceEditFields.map((field) => <label key={field.key}>{field.label}{field.key === "source_invoice_status" && <small>Changing the source status recalculates the invoice status.</small>}<input type={field.type} step={field.step} required={field.required} value={draft[field.key] ?? ""} onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.value }))} /></label>)}</div>
+        <div className="invoice-edit-readonly"><b>Current invoice status:</b> {invoice.invoice_status} <span>Eligibility is recalculated by the accrual rules.</span></div>
+        {error && <ErrorBanner message={error} />}
+        <footer className="modal-footer"><button type="button" className="button button-outline" disabled={saving} onClick={onClose}>Cancel</button><button type="submit" className="button button-primary" disabled={saving || !hasChanges}>{saving ? "Saving…" : "Save changes"}</button></footer>
+      </form>
+    </section>
+  </div>;
+}
+
+const invoiceTableFields: { key: keyof Invoice; label: string }[] = [
+  { key: "invoice_type", label: fieldLabels.invoice_type },
+  { key: "transaction_type", label: fieldLabels.transaction_type },
+  { key: "vendor_number", label: fieldLabels.vendor_number },
+  { key: "vendor_name", label: fieldLabels.vendor_name },
+  { key: "company_code", label: fieldLabels.company_code },
+  { key: "invoice_number", label: fieldLabels.invoice_number },
+  { key: "invoice_date", label: fieldLabels.invoice_date },
+  { key: "currency", label: fieldLabels.currency },
+  { key: "amount", label: fieldLabels.amount },
+  { key: "gl_account", label: fieldLabels.gl_account },
+  { key: "gl_account_description", label: fieldLabels.gl_account_description },
+  { key: "tax_code", label: fieldLabels.tax_code },
+  { key: "goods_receipt", label: fieldLabels.goods_receipt },
+  { key: "wbs", label: fieldLabels.wbs },
+  { key: "cost_center", label: fieldLabels.cost_center },
+  { key: "line_item_number", label: fieldLabels.line_item_number },
+  { key: "source_invoice_status", label: fieldLabels.source_invoice_status },
+  { key: "invoice_status", label: fieldLabels.invoice_status },
+  { key: "eligibility_status", label: "Current status" },
+  { key: "eligibility_reason", label: "Status reason" },
+  { key: "verification_date", label: fieldLabels.verification_date },
+  { key: "erp_integration_date", label: fieldLabels.erp_integration_date },
+  { key: "submitted_at", label: fieldLabels.submitted_at },
+  { key: "service_period_start", label: fieldLabels.service_period_start },
+  { key: "service_period_end", label: fieldLabels.service_period_end },
+  { key: "confirmation_note", label: fieldLabels.confirmation_note },
+  { key: "allocated", label: "Allocated" },
+];
+
+function invoiceTableValue(invoice: Invoice, key: keyof Invoice) {
+  if (key === "amount") return money(invoice.amount, invoice.currency);
+  if (["invoice_date", "verification_date", "erp_integration_date", "service_period_start", "service_period_end"].includes(key)) {
+    return date(invoice[key] as string | null);
+  }
+  if (key === "submitted_at") return invoice.submitted_at ? new Date(invoice.submitted_at).toLocaleString("en-SG") : "—";
+  if (key === "invoice_status" || key === "eligibility_status") return <StatusPill status={String(invoice[key] ?? "—")} />;
+  if (key === "allocated") return <StatusPill status={invoice.allocated ? "Allocated" : "Not allocated"} />;
+  const value = invoice[key];
+  return value === null || value === "" ? "—" : String(value);
+}
+
+function InvoiceRecordsTable({ invoices, onSaved, validation }: { invoices: Invoice[]; onSaved: (invoice: Invoice) => void | Promise<void>; validation?: ValidationResult | null }) {
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [viewing, setViewing] = useState<Invoice | null>(null);
+  const [editing, setEditing] = useState<Invoice | null>(null);
+  const validationById = useMemo(() => new Map(validation?.lines.map((line) => [line.id, line]) ?? []), [validation]);
+  const remainingInvoices = validation
+    ? invoices.filter((invoice) => {
+      const line = validationById.get(invoice.id);
+      return !line || (!line.eligible && !line.awaitingConfirmation);
+    })
+    : invoices;
+  const filtered = remainingInvoices.filter((invoice) => !query || [
+    invoice.invoice_number, invoice.vendor_name, invoice.vendor_number, invoice.cost_center,
+  ].some((value) => value?.toLowerCase().includes(query.toLowerCase())));
+  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const visible = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const handleSaved = async (invoice: Invoice) => {
+    await onSaved(invoice);
+    setEditing(null);
+    setViewing(null);
+  };
+  return <>
+    <section className="table-card invoice-records-card">
+      <div className="table-heading"><div><h2>{validation ? "Invoice lines requiring attention" : "Imported invoice lines"}</h2><p>{validation ? "Passed lines are ready for Predict / Allocate; lines needing correction remain here." : "All workbook fields, current status and eligibility details"}</p></div><label className="search-field"><Icon name="search" /><input value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="Search invoice, vendor or cost center" aria-label="Search imported invoice lines" /></label></div>
+      <div className="table-wrap"><table className="invoice-table invoice-records-table"><thead><tr>{invoiceTableFields.map(({ key, label }) => <th key={key}>{label.toUpperCase()}</th>)}<th>ACTIONS</th></tr></thead>
+        <tbody>{visible.length ? visible.map((invoice) => {
+          const validationLine = validationById.get(invoice.id);
+          return <tr key={invoice.id}>{invoiceTableFields.map(({ key }) => {
+            if (key === "cost_center" && validation && !invoice.cost_center?.trim()) {
+              return <td key={key}><span className="missing-field-value">Missing</span></td>;
+            }
+            if (key === "eligibility_status" && validationLine) {
+              return <td key={key}><StatusPill status={validationLine.status} /></td>;
+            }
+            if (key === "eligibility_reason" && validationLine) {
+              return <td key={key}>{validationLine.reason ?? "Passed validation."}</td>;
+            }
+            return <td key={key}>{invoiceTableValue(invoice, key)}</td>;
+          })}<td><div className="invoice-row-actions"><button type="button" className="button button-outline button-compact" onClick={() => setViewing(invoice)}>View</button><button type="button" className="button button-outline button-compact" disabled={invoice.invoice_status === "Already posted" || invoice.allocated} onClick={() => setEditing(invoice)}><Icon name="edit" />Edit</button></div></td></tr>;
+        }) : <tr><td className="empty-row" colSpan={invoiceTableFields.length + 1}>{validation && remainingInvoices.length === 0 ? "No lines need correction. Validated lines are ready for Predict / Allocate." : "No invoice lines match this search."}</td></tr>}</tbody>
+      </table></div>
+      <div className="table-footer"><span>Showing <b>{filtered.length ? (currentPage - 1) * pageSize + 1 : 0}–{Math.min(currentPage * pageSize, filtered.length)}</b> of <b>{filtered.length}</b> lines</span><div className="table-pagination"><label>Rows <select aria-label="Imported rows per page" value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }}><option value={10}>10</option><option value={25}>25</option><option value={50}>50</option></select></label><button aria-label="Previous invoice page" disabled={currentPage === 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>‹</button><span>{currentPage} / {pageCount}</span><button aria-label="Next invoice page" disabled={currentPage === pageCount} onClick={() => setPage((value) => Math.min(pageCount, value + 1))}>›</button></div></div>
+    </section>
+    {viewing && <InvoiceDialog invoice={viewing} onClose={() => setViewing(null)} onEdit={() => { setEditing(viewing); setViewing(null); }} />}
+    {editing && <InvoiceEditDialog invoice={editing} onClose={() => setEditing(null)} onSaved={handleSaved} />}
+  </>;
 }
 
 function Dashboard() {
@@ -339,6 +524,7 @@ function Dashboard() {
   const [company, setCompany] = useState(showImportedData ? "" : "CA01");
   const [currency, setCurrency] = useState(showImportedData ? "" : "SGD");
   const [selected, setSelected] = useState<Invoice | null>(null);
+  const [editing, setEditing] = useState<Invoice | null>(null);
   const uploadInput = useRef<HTMLInputElement>(null);
   const tableRef = useRef<HTMLElement>(null);
   const requestVersion = useRef(0);
@@ -400,6 +586,14 @@ function Dashboard() {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (file) void uploadWorkbook(file);
+  };
+  const handleInvoiceSaved = async (updated: Invoice) => {
+    const rows = await api.invoices(period);
+    setInvoices(rows);
+    publishInvoiceMonthRange(invoiceMonthRangeFromRows(rows), "loaded");
+    setSelected(null);
+    setEditing(null);
+    setImportMessage(`Invoice line ${updated.invoice_number} was updated.`);
   };
   const showTileRecords = (nextTab: string, nextStatus: string) => {
     setTab(nextTab);
@@ -470,22 +664,176 @@ function Dashboard() {
           <select aria-label="Accrual period" value={period} onChange={(e) => setPeriod(e.target.value)}><option value="2026-11">Nov 2026</option><option value="2026-12">Dec 2026</option></select>
         </div>
       </div>
-      <div className="table-wrap"><table className="invoice-table full-invoice-table"><thead><tr><th>INVOICE TYPE</th><th>TRANSACTION TYPE</th><th>VENDOR NUMBER</th><th>VENDOR NAME</th><th>COMPANY CODE</th><th>INVOICE NUMBER</th><th>INVOICE DATE</th><th>CURRENCY</th><th>AMOUNT</th><th>GL ACCOUNT</th><th>GL ACCOUNT DESCRIPTION</th><th>TAX CODE</th><th>GOODS RECEIPT</th><th>WBS</th><th>LINE ITEM</th><th>SOURCE STATUS</th><th>INVOICE STATUS</th><th>CURRENT STATUS</th><th>STATUS REASON</th><th>VERIFICATION DATE</th><th>ERP INTEGRATION DATE</th><th>SUBMITTED AT</th><th>SERVICE PERIOD START</th><th>SERVICE PERIOD END</th><th>CONFIRMATION NOTE</th><th>ALLOCATED</th><th></th></tr></thead>
-        <tbody>{loading ? <tr><td className="empty-row" colSpan={27}>Loading invoice data…</td></tr> : filtered.length === 0 ? <tr><td className="empty-row" colSpan={27}>No invoice lines match these filters.</td></tr> : pageInvoices.map((invoice) => <tr key={invoice.id} onClick={() => setSelected(invoice)} className="click-row">
-          <td>{invoice.invoice_type || "—"}</td><td>{invoice.transaction_type || "—"}</td><td>{invoice.vendor_number || "—"}</td><td>{invoice.vendor_name || "—"}</td><td><span className="company-pill">{invoice.company_code}</span></td><td><b className="invoice-number">{invoice.invoice_number}</b></td><td>{date(invoice.invoice_date)}</td><td>{invoice.currency}</td><td className="amount-cell">{money(invoice.amount, invoice.currency)}</td><td>{invoice.gl_account || "—"}</td><td>{invoice.gl_account_description || "—"}</td><td>{invoice.tax_code || "—"}</td><td>{invoice.goods_receipt || "—"}</td><td>{invoice.wbs || "—"}</td><td className="line-number">{String(invoice.line_item_number).padStart(2, "0")}</td><td>{invoice.source_invoice_status || "—"}</td><td><StatusPill status={invoice.invoice_status} /></td><td><StatusPill status={invoice.eligibility_status} /></td><td className="confirmation-note-cell" title={invoice.eligibility_reason}>{invoice.eligibility_reason || "—"}</td><td>{date(invoice.verification_date)}</td><td>{date(invoice.erp_integration_date)}</td><td>{invoice.submitted_at ? new Date(invoice.submitted_at).toLocaleString("en-SG") : "—"}</td><td>{date(invoice.service_period_start)}</td><td>{date(invoice.service_period_end)}</td><td className="confirmation-note-cell" title={invoice.confirmation_note ?? ""}>{invoice.confirmation_note || "—"}</td><td><StatusPill status={invoice.allocated ? "Allocated" : "Not allocated"} /></td><td><button className="row-chevron" aria-label={`View ${invoice.invoice_number}`}><Icon name="chevron" /></button></td>
+      <div className="table-wrap"><table className="invoice-table full-invoice-table"><thead><tr><th>INVOICE TYPE</th><th>TRANSACTION TYPE</th><th>VENDOR NUMBER</th><th>VENDOR NAME</th><th>COMPANY CODE</th><th>INVOICE NUMBER</th><th>INVOICE DATE</th><th>CURRENCY</th><th>AMOUNT</th><th>GL ACCOUNT</th><th>GL ACCOUNT DESCRIPTION</th><th>TAX CODE</th><th>GOODS RECEIPT</th><th>WBS</th><th>COST CENTER</th><th>LINE ITEM</th><th>SOURCE STATUS</th><th>INVOICE STATUS</th><th>CURRENT STATUS</th><th>STATUS REASON</th><th>VERIFICATION DATE</th><th>ERP INTEGRATION DATE</th><th>SUBMITTED AT</th><th>SERVICE PERIOD START</th><th>SERVICE PERIOD END</th><th>CONFIRMATION NOTE</th><th>ALLOCATED</th><th>ACTIONS</th></tr></thead>
+        <tbody>{loading ? <tr><td className="empty-row" colSpan={28}>Loading invoice data…</td></tr> : filtered.length === 0 ? <tr><td className="empty-row" colSpan={28}>No invoice lines match these filters.</td></tr> : pageInvoices.map((invoice) => <tr key={invoice.id} onClick={() => setSelected(invoice)} className="click-row">
+          <td>{invoice.invoice_type || "—"}</td><td>{invoice.transaction_type || "—"}</td><td>{invoice.vendor_number || "—"}</td><td>{invoice.vendor_name || "—"}</td><td><span className="company-pill">{invoice.company_code}</span></td><td><b className="invoice-number">{invoice.invoice_number}</b></td><td>{date(invoice.invoice_date)}</td><td>{invoice.currency}</td><td className="amount-cell">{money(invoice.amount, invoice.currency)}</td><td>{invoice.gl_account || "—"}</td><td>{invoice.gl_account_description || "—"}</td><td>{invoice.tax_code || "—"}</td><td>{invoice.goods_receipt || "—"}</td><td>{invoice.wbs || "—"}</td><td>{invoice.cost_center || "—"}</td><td className="line-number">{String(invoice.line_item_number).padStart(2, "0")}</td><td>{invoice.source_invoice_status || "—"}</td><td><StatusPill status={invoice.invoice_status} /></td><td><StatusPill status={invoice.eligibility_status} /></td><td className="confirmation-note-cell" title={invoice.eligibility_reason}>{invoice.eligibility_reason || "—"}</td><td>{date(invoice.verification_date)}</td><td>{date(invoice.erp_integration_date)}</td><td>{invoice.submitted_at ? new Date(invoice.submitted_at).toLocaleString("en-SG") : "—"}</td><td>{date(invoice.service_period_start)}</td><td>{date(invoice.service_period_end)}</td><td className="confirmation-note-cell" title={invoice.confirmation_note ?? ""}>{invoice.confirmation_note || "—"}</td><td><StatusPill status={invoice.allocated ? "Allocated" : "Not allocated"} /></td><td><div className="invoice-row-actions"><button type="button" className="button button-outline button-compact" onClick={(event) => { event.stopPropagation(); setSelected(invoice); }}>View</button><button type="button" className="button button-outline button-compact" disabled={invoice.invoice_status === "Already posted" || invoice.allocated} onClick={(event) => { event.stopPropagation(); setEditing(invoice); }}><Icon name="edit" />Edit</button></div></td>
         </tr>)}</tbody></table></div>
       <div className="table-footer"><span>Showing <b>{pageStart}–{pageEnd}</b> of <b>{filtered.length}</b> invoice lines</span><div className="table-pagination"><label>Rows <select aria-label="Rows per page" value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }}><option value={10}>10</option><option value={25}>25</option><option value={50}>50</option></select></label><button aria-label="First page" disabled={currentPage === 1} onClick={() => setPage(1)}>«</button><button aria-label="Previous page" disabled={currentPage === 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>‹</button><span aria-live="polite">{currentPage} / {pageCount}</span><button aria-label="Next page" disabled={currentPage === pageCount} onClick={() => setPage((value) => Math.min(pageCount, value + 1))}>›</button><button aria-label="Last page" disabled={currentPage === pageCount} onClick={() => setPage(pageCount)}>»</button></div><span>Accrual period: <b>{period === "2026-11" ? "Nov 2026" : "Dec 2026"}</b></span></div>
     </section>
     <div className="info-strip"><span className="info-icon">i</span><span><b>Accrual policy</b> — Only verified invoice lines for the selected period can be proposed. Lines needing service-period confirmation require Finance approval before allocation.</span><Link to="/workflow">View processing workflow <span>→</span></Link></div>
-    {selected && <InvoiceDialog invoice={selected} onClose={() => setSelected(null)} />}
+    {selected && <InvoiceDialog invoice={selected} onClose={() => setSelected(null)} onEdit={() => { setEditing(selected); setSelected(null); }} />}
+    {editing && <InvoiceEditDialog invoice={editing} onClose={() => setEditing(null)} onSaved={handleInvoiceSaved} />}
   </div>;
 }
 
 function InvoiceAccruals() {
   return <div className="page-content">
     <PageTitle eyebrow="ACCRUAL MANAGEMENT / ESKER · POC DEMO" title="Invoice Accruals" description="Review, validate and prepare invoice accruals for your November close." actions={<Link className="button button-outline" to="/journals"><Icon name="journal" /> Journal documents</Link>} />
-    <div className="info-strip" role="note"><span className="info-icon">i</span><span><b>POC data and integration scope</b> — Upload an Excel workbook to simulate source-system data; there is no live Esker API or SAP HANA connection. AI predictions are advisory, Finance review remains part of the workflow, and posting and reversal are simulated.</span></div>
     <Workflow embedded />
+    <div className="info-strip" role="note"><span className="info-icon">i</span><span><b>POC data and integration scope</b> — Upload an Excel workbook to simulate source-system data; there is no live Esker API or SAP HANA connection. AI predictions are advisory, Finance review remains part of the workflow, and posting and reversal are simulated.</span></div>
+  </div>;
+}
+
+function TermContractAccruals() {
+  const [period, setPeriod] = useState(() => new Date().toISOString().slice(0, 7));
+  const [result, setResult] = useState<TermContractResult | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [evaluating, setEvaluating] = useState(false);
+  const [busyId, setBusyId] = useState("");
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [reviewComments, setReviewComments] = useState<Record<string, string>>({});
+  const workbookInput = useRef<HTMLInputElement>(null);
+  const recommendations = result?.recommendations ?? [];
+  const refresh = async (targetPeriod = period) => {
+    setLoading(true);
+    try {
+      setResult(await api.termContractRecommendations(targetPeriod));
+      setError("");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Term contract recommendations could not be loaded.");
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { void refresh(period); }, [period]);
+  const handleWorkbook = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setError("");
+    setMessage("");
+    setUploading(true);
+    try {
+      const imported = await api.uploadTermContractWorkbook(file);
+      setMessage(`${imported.poItems} PO items, ${imported.anacleMonthlyAmounts} Anacle monthly amounts and ${imported.sapHistoryRows} SAP PO history rows imported. ${imported.anacleCreatedPOItems} PO items are marked as created through Anacle.`);
+      await refresh();
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "The source workbook could not be imported.");
+    } finally {
+      setUploading(false);
+    }
+  };
+  const evaluate = async () => {
+    setError("");
+    setMessage("");
+    setEvaluating(true);
+    try {
+      const evaluated = await api.evaluateTermContracts(period);
+      setResult(evaluated);
+      setMessage(`${evaluated.created ?? 0} new recommendation${evaluated.created === 1 ? "" : "s"} created for ${period}. Existing recommendations were not duplicated.`);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "The selected accounting period could not be evaluated.");
+    } finally {
+      setEvaluating(false);
+    }
+  };
+  const review = async (item: TermContractRecommendation, decision: "approve" | "return") => {
+    setError("");
+    setBusyId(item.id);
+    try {
+      await api.reviewTermContractRecommendation(item.id, decision, reviewComments[item.id] ?? "");
+      setMessage(decision === "approve" ? "Finance review approved. The recommendation is ready for simulated posting." : "Recommendation returned by Finance; it cannot be posted.");
+      await refresh();
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Finance review could not be saved.");
+    } finally {
+      setBusyId("");
+    }
+  };
+  const post = async (item: TermContractRecommendation) => {
+    setError("");
+    setBusyId(item.id);
+    try {
+      const posted = await api.postTermContractRecommendation(item.id);
+      setMessage(`${item.action_type} simulated with document reference ${posted.posting_document_reference}. No SAP entry was posted.`);
+      await refresh();
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "The recommendation could not be simulated as posted.");
+    } finally {
+      setBusyId("");
+    }
+  };
+  const pendingCount = recommendations.filter((item) => item.status === "Pending Finance Review").length;
+  const postedCount = recommendations.filter((item) => ["Posted", "Reversed"].includes(item.status)).length;
+  return <div className="page-content term-contract-page">
+    <PageTitle eyebrow="ACCRUAL MANAGEMENT / SCENARIO 2" title="PO Term Contract Accruals" description="Identify service contract POs without a current-period 101 goods receipt, review sourced monthly accruals, and manage subsequent-period reversals." />
+    {error && <ErrorBanner message={error} onClose={() => setError("")} />}
+    {message && <div className="success-banner" role="status">✓ {message}</div>}
+    <section className="table-card term-contract-source-card">
+      <div className="table-heading"><div><h2>Source data and accounting period</h2><p>Amounts and evidence are read only from the latest uploaded workbook; no PO or contract examples are preloaded.</p></div></div>
+      <div className="term-contract-controls">
+        <label>Accounting period<input type="month" value={period} onChange={(event) => setPeriod(event.target.value)} /></label>
+        <input ref={workbookInput} className="file-input-hidden" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={handleWorkbook} />
+        <button className="button button-outline" disabled={uploading} onClick={() => workbookInput.current?.click()}><Icon name="upload" />{uploading ? "Importing…" : "Upload source workbook"}</button>
+        <button className="button button-primary" disabled={evaluating || loading || !result?.latestImport} onClick={evaluate}>{evaluating ? "Evaluating…" : "Evaluate period"} <span>→</span></button>
+      </div>
+      {result?.latestImport && <div className="term-contract-import-meta"><b>{result.latestImport.original_filename}</b><span>Uploaded {new Date(result.latestImport.created_at).toLocaleString("en-SG")}</span><span>{result.latestImport.po_item_count} PO items</span><span>{result.latestImport.schedule_count} Anacle schedule rows</span><span>{result.latestImport.grn_history_count} SAP history rows</span></div>}
+    </section>
+    {result?.warnings?.map((warning) => <div key={warning} className="term-contract-warning" role="status">Finance clarification required: {warning}</div>)}
+    <section className="kpi-grid term-contract-kpis">
+      <KpiCard label="Period recommendations" value={recommendations.length.toString()} meta={`Accrual and reversal proposals · ${period}`} color="blue" icon="receipt" />
+      <KpiCard label="Awaiting Finance review" value={pendingCount.toString()} meta="Approval is required before posting" color="amber" icon="audit" />
+      <KpiCard label="Posted / reversed" value={postedCount.toString()} meta="Simulated document references retained" color="green" icon="journal" />
+      <KpiCard label="Accrual candidates" value={recommendations.filter((item) => item.action_type === "Accrual").length.toString()} meta="No movement type 101 GRN in this period" color="purple" icon="reconcile" />
+    </section>
+    <section className="table-card">
+      <div className="table-heading"><div><h2>Term contract recommendations</h2><p>One accrual per PO item and period; reversals link to a single previously posted accrual.</p></div><span className="result-count">{recommendations.length} records · {period}</span></div>
+      <div className="table-wrap term-contract-table-wrap"><table className="invoice-table term-contract-table"><thead><tr>
+        <th>PO / ITEM</th><th>COMPANY</th><th>SERVICE DESCRIPTION</th><th>CONTRACT PERIOD</th><th>ACCOUNTING PERIOD</th><th>GRN STATUS</th><th>ANACLE MONTHLY AMOUNT</th><th>PROPOSED AMOUNT</th><th>REASON</th><th>STATUS / CONFIDENCE</th><th>FINANCE REVIEW / ACTION</th><th>SOURCE EVIDENCE</th><th>DOCUMENT REFERENCES</th>
+      </tr></thead><tbody>
+        {loading ? <tr><td className="empty-row" colSpan={13}>Loading term contract data…</td></tr>
+          : recommendations.length === 0 ? <tr><td className="empty-row" colSpan={13}>{result?.latestImport ? "No recommendations for this period. Evaluate the period after verifying the latest workbook contains complete SAP PO history." : "Upload the Scenario 2 workbook to begin. No sample PO, GRN, or Anacle amounts are assumed."}</td></tr>
+            : recommendations.map((item) => <tr key={item.id}>
+              <td><b>{item.po_number}</b><small className="secondary-line">Item {item.item_number} · {item.action_type}</small></td>
+              <td><span className="company-pill">{item.company_code}</span><small className="secondary-line">{item.currency}</small></td>
+              <td><b>{item.service_description}</b><small className="secondary-line">{item.service_type}</small></td>
+              <td>{date(item.contract_start_date)}<small className="secondary-line">to {date(item.contract_end_date)}</small></td>
+              <td>{item.accounting_period}</td>
+              <td><StatusPill status={item.grn_status} />{(item.source_details.sap.relevantGRNs ?? item.source_details.sap.grnHistory.filter((grn) => grn.movementType === "101" && grn.postingDate.slice(0, 7) === item.accounting_period)).map((grn) => <small className="secondary-line" key={`${grn.materialDocument}-${grn.postingDate}`}>{grn.materialDocument} · {date(grn.postingDate)}</small>)}</td>
+              <td>{item.anacle_monthly_amount === null ? "Not supplied" : money(item.anacle_monthly_amount, item.currency)}<small className="secondary-line">{item.amount_method ?? "No Anacle schedule amount"}</small></td>
+              <td className="amount-cell">{item.proposed_amount === null ? "—" : money(item.proposed_amount, item.currency)}</td>
+              <td className="term-contract-reason">{item.reason}</td>
+              <td><StatusPill status={item.status} /><small className="secondary-line"><ConfidenceBadge confidence={item.confidence} /></small></td>
+              <td className="term-contract-review">
+                {item.status === "Pending Finance Review" && item.proposed_amount !== null ? <>
+                  <input aria-label={`Finance review note for PO ${item.po_number}, item ${item.item_number}`} value={reviewComments[item.id] ?? ""} onChange={(event) => setReviewComments((notes) => ({ ...notes, [item.id]: event.target.value }))} placeholder="Optional review note" />
+                  <div className="term-contract-actions"><button className="button button-outline button-compact danger-outline" disabled={busyId === item.id} onClick={() => void review(item, "return")}>Return</button><button className="button button-primary button-compact" disabled={busyId === item.id} onClick={() => void review(item, "approve")}>{busyId === item.id ? "Saving…" : "Approve"}</button></div>
+                </> : item.status === "Approved" ? <button className="button button-outline button-compact" disabled={busyId === item.id} onClick={() => void post(item)}>{busyId === item.id ? "Posting…" : item.action_type === "Reversal" ? "Simulate reversal" : "Simulate posting"}</button> : item.reviewed_by ? <><b>{item.reviewed_by}</b><small className="secondary-line">{item.finance_review_comment || item.status}</small></> : item.status === "Needs Data" ? "Blocked: source amount required" : "—"}
+              </td>
+              <td className="term-contract-evidence">
+                <details><summary>View SAP + Anacle evidence</summary>
+                  <b>{item.source_details.sap.source}</b><p>{item.source_details.sap.materialText}</p>
+                  <small>{item.source_details.sap.contractPeriodSource}: {date(item.source_details.sap.contractStartDate)} – {date(item.source_details.sap.contractEndDate)}</small>
+                  <b>{item.source_details.anacle.source} · Created through {item.source_details.anacle.createdThrough}</b>
+                  {(item.source_details.anacle.purchaseOrderNumber || item.source_details.anacle.itemNumber) && <small>Anacle PO / item: {item.source_details.anacle.purchaseOrderNumber ?? "not supplied"} / {item.source_details.anacle.itemNumber ?? "not supplied"}</small>}
+                  <small>Contract amount{item.source_details.anacle.contractAmountSource ? ` (${item.source_details.anacle.contractAmountSource})` : ""}: {item.source_details.anacle.agreedContractAmount === null ? "not supplied" : money(item.source_details.anacle.agreedContractAmount, item.currency)}</small>
+                  <small>Scheduled amount: {item.source_details.anacle.scheduledMonthlyAmount == null ? "not supplied" : money(item.source_details.anacle.scheduledMonthlyAmount, item.currency)}</small>
+                  <b>SAP PO history · movement type 101</b>
+                  {(item.source_details.sap.relevantGRNs ?? item.source_details.sap.grnHistory).map((grn) => <small key={`${grn.materialDocument}-${grn.postingDate}`}>{grn.materialDocument} · type {grn.movementType} · posted {date(grn.postingDate)}</small>)}
+                  {item.source_details.relatedAccrual && <small>Related accrual {item.source_details.relatedAccrual.period} · {item.source_details.relatedAccrual.postingDocumentReference ?? "posted document reference unavailable"}</small>}
+                  <small>Workbook: {item.source_details.sourceWorkbook}</small>
+                </details>
+              </td>
+              <td>{item.posting_document_reference ? <><b>{item.posting_document_reference}</b><small className="secondary-line">{item.posted_at ? new Date(item.posted_at).toLocaleDateString("en-SG") : ""}</small></> : "—"}
+                {item.reversal_document_reference && <><b className="secondary-line">Reversal {item.reversal_document_reference}</b><small className="secondary-line">{item.reversed_at ? new Date(item.reversed_at).toLocaleDateString("en-SG") : ""}</small></>}
+              </td>
+            </tr>)}
+      </tbody></table></div>
+    </section>
+    <div className="info-strip"><span className="info-icon">i</span><span><b>Decision rules</b> — A movement type 101 GRN posted in the selected month suppresses accrual. An exact Anacle monthly schedule takes precedence; only if no schedule exists is the agreed total divided by inclusive contract calendar months. A later GRN proposes reversal only when exactly one earlier posted accrual is outstanding; ambiguous matching periods are held for Finance clarification.</span></div>
+    <div className="info-strip term-contract-note"><span className="info-icon">i</span><span><b>Upload-driven simulation</b> — No live SAP or Anacle connection is configured. Upload one workbook containing <b>PO Items</b> and a complete <b>SAP GRN History</b> snapshot; <b>Anacle Schedule</b> is optional when no monthly breakdown exists. Only movement type 101 uses its posting month. Finance approval is required before simulated posting.</span></div>
   </div>;
 }
 
@@ -550,7 +898,13 @@ function Workflow({ embedded = false }: { embedded?: boolean }) {
     event.target.value = "";
     if (file) void uploadExcel(file);
   };
-  const validate = () => run(async () => { setValidation(await api.validate({ period, companyCode, currency })); setStep(2); });
+  const validate = () => run(async () => {
+    const result = await api.validate({ period, companyCode, currency });
+    setValidation(result);
+    setSelected([]);
+    setConfirmed([]);
+    setLowConfidenceConfirmed(false);
+  });
   const predict = async () => {
     setError("");
     setPredicting(true);
@@ -591,7 +945,7 @@ function Workflow({ embedded = false }: { embedded?: boolean }) {
   const canOpenStep = (index: number) => {
     if (index === 0) return true;
     if (index === 1) return invoices.length > 0 || validation !== null;
-    if (index === 2) return validation !== null || invoices.length > 0;
+    if (index === 2) return validation?.lines.some((line) => line.eligible || line.awaitingConfirmation) ?? false;
     if (index === 3) return journal !== null;
     if (index === 4) return journal?.status === "Approved" || journal?.status === "Posted";
     if (index === 5) return journal?.status === "Posted";
@@ -599,10 +953,6 @@ function Workflow({ embedded = false }: { embedded?: boolean }) {
   };
   const goToStep = (index: number) => {
     if (index < 0 || index >= steps.length || index === step) return;
-    if (index === 2 && !validation) {
-      if (invoices.length) void validate();
-      return;
-    }
     if (canOpenStep(index)) setStep(index);
   };
   const selectedTotal = validation?.lines.filter((line) => selected.includes(line.id)).reduce((sum, line) => sum + line.amount, 0) ?? 0;
@@ -753,10 +1103,19 @@ function Workflow({ embedded = false }: { embedded?: boolean }) {
       <div className="stepper">{steps.map((label, index) => <button key={label} type="button" className={`step ${index === step ? "current" : index < step ? "done" : ""}`} onClick={() => goToStep(index)} disabled={index === step || !canOpenStep(index)} title={`Go to ${label}`}><div className="step-circle">{index < step ? "✓" : index + 1}</div><span>{label}</span>{index < steps.length - 1 && <div className="step-connector" />}</button>)}</div>
       <div className="workflow-body">
         {step === 0 && <div className="workflow-panel"><div className="panel-icon blue"><Icon name="upload" /></div><div className="panel-eyebrow">STEP 1 · ACQUIRE DATA</div><h2>Upload source workbook</h2><p>Choose an Esker-style Excel export to simulate source data for this demo. The workbook is processed by this application; no live Esker connection is used.</p><div className="acquire-actions"><input ref={workflowFileInput} className="file-input-hidden" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={handleWorkflowFile} /><button className="button button-primary" disabled={busy} onClick={() => workflowFileInput.current?.click()}><Icon name="upload" />{busy ? "Importing…" : "Upload Excel"}</button></div></div>}
-        {step === 1 && <div className="workflow-panel"><div className="panel-icon blue"><Icon name="audit" /></div><div className="panel-eyebrow">STEP 2 · VALIDATE</div><h2>Data acquired successfully</h2><p>{scopedInvoiceCount} uploaded invoice lines are available for company {companyCode} in {currency}. Run validation to check mandatory fields, currency, period and duplicates.</p><div className="check-list"><span><b>Source</b> Excel upload · POC simulation <StatusPill status="Loaded" /></span><span><b>Accrual period</b> {period} <StatusPill status="Ready" /></span><span><b>Currency</b> {currency} <StatusPill status="Ready" /></span></div><button className="button button-primary" disabled={busy} onClick={validate}>{busy ? "Validating…" : "Run validation"} <span>→</span></button></div>}
+        {step === 1 && <div className="workflow-panel"><div className="panel-icon blue"><Icon name="audit" /></div><div className="panel-eyebrow">STEP 2 · VALIDATE</div><h2>Data acquired successfully</h2><p>{scopedInvoiceCount} uploaded invoice lines are available for company {companyCode} in {currency}. Review the imported fields, correct any missing details, then validate the data.</p><div className="check-list"><span><b>Source</b> Excel upload · POC simulation <StatusPill status="Loaded" /></span><span><b>Accrual period</b> {period} <StatusPill status="Ready" /></span><span><b>Currency</b> {currency} <StatusPill status="Ready" /></span></div><button className="button button-primary" disabled={busy} onClick={validate}>{busy ? "Validating…" : "Run validation"} <span>→</span></button></div>}
+        {step === 1 && invoices.length > 0 && <InvoiceRecordsTable invoices={invoices} validation={validation} onSaved={async (updated) => {
+          const rows = await api.invoices(period);
+          setInvoices(rows);
+          setValidation(null);
+          setSelected([]);
+          setConfirmed([]);
+          setStep(1);
+          setImportMessage(`Invoice line ${updated.invoice_number} was updated. Run validation again to refresh eligibility.`);
+        }} />}
         {(step === 0 || step === 2) && validation && <div className={`allocation-panel ${step === 0 ? "acquire-allocation" : ""}`}>
           <div className="allocation-heading"><div><div className="panel-eyebrow">{step === 0 ? "PREDICT / ALLOCATE" : "STEP 3 · ALLOCATE"}</div><h2>{step === 0 ? "Uploaded invoice lines" : "Select invoice lines for this journal"}</h2><p>Needs-confirmation lines can only be included after Finance confirms the service period.</p><button className="button button-outline predict-button" disabled={predicting || busy || !validation.lines.some((line) => line.eligible)} onClick={predict}><span>✦</span>{predicting ? "Predicting…" : Object.keys(predictions).length ? "Refresh predictions" : "Predict with AI"}</button></div><div className="allocation-total"><small>SELECTED TOTAL</small><b>{money(selectedTotal, currency)}</b><span>{selected.length} line{selected.length === 1 ? "" : "s"} selected</span></div></div>
-          <div className="table-wrap allocation-table-wrap"><table className="invoice-table allocation-table"><thead><tr><th></th><th>INVOICE / VENDOR</th><th>GL ACCOUNT</th><th>STATUS</th><th>AMOUNT</th><th>PREDICTED AMOUNT</th><th>CONFIDENCE</th><th>REASON</th></tr></thead><tbody>{validation.lines.map((line) => {
+          <div className="table-wrap allocation-table-wrap"><table className="invoice-table allocation-table"><thead><tr><th></th><th>INVOICE / VENDOR</th><th>GL ACCOUNT</th><th>STATUS</th><th>AMOUNT</th><th>PREDICTED AMOUNT</th><th>CONFIDENCE</th><th>REASON</th></tr></thead><tbody>{validation.lines.filter((line) => line.eligible || line.awaitingConfirmation).map((line) => {
             const invoice = invoiceById.get(line.id);
             const prediction = predictions[line.id];
             const isSelected = selected.includes(line.id);
@@ -822,6 +1181,50 @@ function AuditTrail() {
   return <div className="page-content"><PageTitle eyebrow="MONITORING / CONTROLS" title="Audit Trail" description="A chronological record of accrual processing and journal state changes." />{error && <ErrorBanner message={error} />}<section className="table-card"><div className="table-heading"><div><h2>Recent activity</h2><p>Every state-changing action is recorded for audit purposes.</p></div><span className="result-count">{logs.length} records</span></div><div className="table-wrap"><table className="invoice-table"><thead><tr><th>TIMESTAMP</th><th>USER</th><th>ACTION</th><th>RECORD</th><th>DETAILS</th></tr></thead><tbody>{logs.map((log) => <tr key={log.id}><td>{new Date(log.created_at).toLocaleString("en-SG")}</td><td><span className="audit-user">{log.user_name.slice(0, 1)}</span>{log.user_name}</td><td><b>{log.action}</b></td><td><span className="company-pill">{log.record_type}</span><small className="secondary-line">{log.record_id}</small></td><td>{Object.keys(log.details ?? {}).length ? JSON.stringify(log.details) : "—"}</td></tr>)}{logs.length === 0 && <tr><td colSpan={5} className="empty-row">No audit activity yet. Journal changes will appear here.</td></tr>}</tbody></table></div></section></div>;
 }
 
+function downloadXml(xml: string, filename: string) {
+  const blob = new Blob([xml], { type: "text/xml" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+function Settings() {
+  const [downloading, setDownloading] = useState({ single: false, bulk: false });
+  const [error, setError] = useState("");
+  const download = async (kind: "single" | "bulk") => {
+    setError("");
+    setDownloading((current) => ({ ...current, [kind]: true }));
+    try {
+      const xml = kind === "single" ? await api.wsdlSingle() : await api.wsdlBulk();
+      downloadXml(xml, kind === "single" ? "JournalEntryCreate.wsdl" : "JournalEntryBulkCreation.wsdl");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to download the SAP WSDL.");
+    } finally {
+      setDownloading((current) => ({ ...current, [kind]: false }));
+    }
+  };
+  return <div className="page-content">
+    <PageTitle eyebrow="WORKSPACE / SETTINGS" title="Settings" description="Configure integrations and download the SAP service definitions used by the accrual workflow." />
+    {error && <ErrorBanner message={error} onClose={() => setError("")} />}
+    <section className="table-card">
+      <div className="table-heading"><div><h2>SAP Integration</h2><p>Download the WSDL files for the S/4HANA journal entry services.</p></div></div>
+      <div className="settings-actions">
+        <button type="button" className="button button-primary" disabled={downloading.single} onClick={() => download("single")}>
+          <Icon name="download" />{downloading.single ? "Downloading…" : "Download Single Journal WSDL"}
+        </button>
+        <button type="button" className="button button-outline" disabled={downloading.bulk} onClick={() => download("bulk")}>
+          <Icon name="download" />{downloading.bulk ? "Downloading…" : "Download Bulk Journal WSDL"}
+        </button>
+      </div>
+    </section>
+  </div>;
+}
+
 export default function App() {
-  return <Shell><Routes><Route path="/" element={<Dashboard />} /><Route path="/esker-invoices" element={<InvoiceAccruals />} /><Route path="/workflow" element={<Workflow />} /><Route path="/journals" element={<JournalDocuments />} /><Route path="/reconciliation" element={<Reconciliation />} /><Route path="/reversal" element={<ReversalCenter />} /><Route path="/audit" element={<AuditTrail />} /><Route path="*" element={<Dashboard />} /></Routes></Shell>;
+  return <Shell><Routes><Route path="/" element={<Dashboard />} /><Route path="/esker-invoices" element={<InvoiceAccruals />} /><Route path="/term-contract-accruals" element={<TermContractAccruals />} /><Route path="/workflow" element={<Workflow />} /><Route path="/journals" element={<JournalDocuments />} /><Route path="/reconciliation" element={<Reconciliation />} /><Route path="/reversal" element={<ReversalCenter />} /><Route path="/audit" element={<AuditTrail />} /><Route path="/settings" element={<Settings />} /><Route path="*" element={<Dashboard />} /></Routes></Shell>;
 }

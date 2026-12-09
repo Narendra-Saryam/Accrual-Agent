@@ -26,6 +26,7 @@ const headerAliases: Record<string, string[]> = {
   taxCode: ["taxcodesline", "taxcodeline", "taxcode"],
   goodsReceipt: ["goodsreceiptline", "goodsreceipt"],
   wbs: ["wbsline", "wbs"],
+  costCenter: ["costcenterline", "costcenter", "costcentreline", "costcentre"],
   lineItemNumber: ["lineitemnumbersline", "lineitemnumberline", "lineitemnumber"],
   invoiceStatus: ["invoicestatus"],
   verificationDate: ["verificationdate"],
@@ -60,6 +61,7 @@ type ImportedInvoice = {
   tax_code: string;
   goods_receipt: string | null;
   wbs: string | null;
+  cost_center: string | null;
   line_item_number: number;
   invoice_status: "Pending approval" | "Needs confirmation" | "Already posted" | "Future period";
   source_invoice_status: string;
@@ -117,7 +119,7 @@ function dateOnly(value: unknown, rowNumber: number, label: string): string | nu
   return parsedDate(value, rowNumber, label)?.toISOString().slice(0, 10) ?? null;
 }
 
-function normalizeStatus(sourceStatus: string): {
+export function normalizeStatus(sourceStatus: string): {
   status: ImportedInvoice["invoice_status"];
   confirmationNote: string | null;
 } {
@@ -266,6 +268,7 @@ function prepareRows(
       tax_code: text(get("taxCode")),
       goods_receipt: text(get("goodsReceipt")) || null,
       wbs: text(get("wbs")) || null,
+      cost_center: text(get("costCenter")) || null,
       invoice_status: status,
       source_invoice_status: rawStatus,
       verification_date: dateOnly(get("verificationDate"), rowNumber, "verification date"),
@@ -338,6 +341,7 @@ const columns: (keyof ImportedInvoice)[] = [
   "tax_code",
   "goods_receipt",
   "wbs",
+  "cost_center",
   "line_item_number",
   "invoice_status",
   "source_invoice_status",

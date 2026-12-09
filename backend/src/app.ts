@@ -9,6 +9,8 @@ import assistantRoutes from "./routes/assistantRoutes";
 import auditRoutes from "./routes/auditRoutes";
 import invoiceRoutes from "./routes/invoiceRoutes";
 import journalRoutes from "./routes/journalRoutes";
+import settingsRoutes from "./routes/settingsRoutes";
+import termContractRoutes from "./routes/termContractRoutes";
 import { HttpError } from "./types";
 
 const app = express();
@@ -31,6 +33,8 @@ app.use("/api/invoices", invoiceRoutes);
 app.use("/api/accruals", accrualRoutes);
 app.use("/api/assistant", assistantRoutes);
 app.use("/api/journals", journalRoutes);
+app.use("/api/term-contracts", termContractRoutes);
+app.use("/api/settings", settingsRoutes);
 app.use("/api/audit-logs", auditRoutes);
 
 if (process.env.SERVE_FRONTEND === "true") {

@@ -34,6 +34,8 @@ modules:
     requires:
       - name: kuok-accrual-xsuaa
       - name: kuok-accrual-postgresql
+      - name: kuok-accrual-destination
+      - name: kuok-accrual-connectivity
     provides:
       - name: kuok-accrual-backend-api
         properties:
@@ -66,3 +68,13 @@ resources:
     type: org.cloudfoundry.existing-service
     parameters:
       service-name: PostgreSQL_DEV
+  - name: kuok-accrual-destination
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: destination
+      service-plan: lite
+  - name: kuok-accrual-connectivity
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: connectivity
+      service-plan: lite

@@ -27,11 +27,29 @@ Optional demo seed rows can be added with `psql -d accrual_agent -f database/see
 
 On the **Dashboard** invoice table or in the workflow's **Acquire data** step, choose **Upload Excel** and select an `.xlsx` workbook (up to 5 MB). The importer scans worksheets for invoice headers, so summary tabs and unrelated GL journal sheets are ignored; blank rows and the "Total number of records" footer are skipped. The uploaded file is processed in memory and is not saved by the application.
 
-The invoice worksheet should include vendor name, company code, invoice number, invoice date, currency, line amount and GL account. Esker fields such as vendor number, invoice type, transaction type, GL description, tax code, goods receipt, WBS, line number, invoice status and verification date are also imported when present. Blank or duplicate source line numbers are assigned stable line numbers, and repeated imports update unposted, unallocated lines without duplicating them. Journal-linked and already-posted rows are left unchanged.
+The invoice worksheet should include vendor name, company code, invoice number, invoice date, currency, line amount and GL account. Esker fields such as vendor number, invoice type, transaction type, GL description, tax code, goods receipt, WBS, cost center, line number, invoice status and verification date are also imported when present. Uploaded lines can be viewed and corrected in the Invoice Accruals validation step; changes are audited, and posted or journal-linked lines cannot be edited. Blank or duplicate source line numbers are assigned stable line numbers, and repeated imports update unposted, unallocated lines without duplicating them. Journal-linked and already-posted rows are left unchanged.
 
 Raw invoice statuses are preserved separately. "Paid", "Paid in full" and "Fully paid" lines are excluded from invoice listings and accrual proposals; "Pending payment" lines are mapped to **Pending approval**. Unknown source statuses are marked **Needs confirmation** so Finance can confirm eligibility. Credit and zero-value lines remain visible for review but cannot be allocated to an accrual journal. After import, company and currency filters are populated from the imported data; KPI totals are scoped to one currency at a time.
 
 The Dashboard invoice table includes the imported line fields and current eligibility details in a horizontally scrollable view, with 10 rows per page by default. The separate **Invoice Accruals** page opens directly to the **Acquire data** workflow step, with workbook upload and the full processing stepper available without a separate Start processing action. Proceed through validation, allocation, approval, simulated posting and completion from this page; the **Journal Documents** action remains available in its header.
+
+## Scenario 2: PO Term Contract Accruals
+
+Open **PO Term Contract Accruals** under Other Scenarios. The workflow is isolated from Esker Invoice Accruals and uses a separate upload, API and set of database tables. There is no live SAP or Anacle integration in this proof of concept; source data must be provided in an `.xlsx` workbook, and no sample PO amounts or GRN transactions are preloaded.
+
+The workbook must contain:
+
+- **PO Items** (or **SAP PO Items**) with `PO Number`, `Item`, `Company Code`, `Currency`, `Created Through`, and `Material Text`. The source must identify Anacle-created POs as `Anacle`, `Yes`, or `True`. Include `Service Description` and `Service Type` where available. Include `Contract Start Date` and `Contract End Date`, or include both dates in the SAP Material Text so the importer can extract them. `Agreed Contract Amount` is optional and is only used for an even monthly calculation when no Anacle schedule is present. For raw Anacle budget exports, add `Anacle PO Number` and `Anacle Item` to map the Anacle reference and item to the SAP PO item; mappings must be unique.
+- **SAP GRN History** (also accepts **SAP PO History** or **GRN History**) with `PO Number`, `Item`, `Material Document`, `Posting Date`, and `Movement Type`. This sheet is required, including when it has headers only and no receipts: it is the uploaded snapshot used to decide whether there was no current-period GRN. Movement type `101` is counted as a goods receipt; accounting period is determined from its posting date.
+- **Anacle Schedule** (or **Monthly Amounts**) is optional. A normalized schedule contains `PO Number`, `Item`, `Period` (`YYYY-MM`), and `Monthly Amount`, one row per item and month. The `Monthly_Amounts` template headers `SAP_PO_Number`, `Anacle_Contract_Number`, `Item_No`, `Accounting_Period`, and `Amount` are also accepted when mapped through the PO Items cross-reference. Raw Anacle budget sheets (`Anacle Export`, `Anacle Budget`, or `Budgets`) may instead provide `ACCOUNTING PERIOD` and `AMOUNT (S$)`; the importer reads `NUMBER:` and `ITEM NO.` report metadata and maps them through the PO Items cross-reference. Month names such as `September 2026` are accepted. Only `AMOUNT (S$)` is used; `BALANCE AMOUNT (S$)` is ignored. When the schedule covers every month of the contract period, the budget amounts are summed as the contract amount (for example, PO `EA12/PO/2506/2210` has 31 monthly budgets totalling SGD 1,814,764.00). A partial schedule is never summed, so the contract amount falls back to the optional `Agreed Contract Amount`. Scheduled values are used as supplied. If a schedule exists but omits the evaluated month, the application does not assume the amount is constant and will mark the recommendation **Needs Data**.
+
+Select an accounting month and choose **Evaluate period** after importing. The service period uses inclusive calendar months; when no monthly schedule exists, a supplied agreed contract amount is divided by the number of contract months and rounded to cents. The contract amount retained as evidence comes from Anacle when a complete budget schedule is uploaded, otherwise from the workbook's `Agreed Contract Amount`. Partial-month proration is not defined and is not calculated. A missing amount is shown as **Needs Data**, never as an invented proposal. Service type is taken from the workbook when supplied, otherwise recognized from material-text keywords for cleaning, maintenance, and security services.
+
+An eligible month without a movement type `101` receipt creates a recommendation in **Pending Finance Review**. A later-month receipt can create a reversal recommendation only when exactly one earlier posted accrual for that PO item remains unreversed. If multiple accrual periods are outstanding, the system raises a Finance clarification warning instead of guessing which period the receipt settles. Each accrual is unique per PO, item, and accounting period; a reversal is unique per related accrual and reversal period.
+
+Finance Approvers (or Admins) must explicitly approve a recommendation before using **Simulate posting** or **Simulate reversal**. These actions generate demo document references only; they do not post to SAP. Source text, uploaded monthly amounts, GRN posting dates/documents, Finance decisions, posting references, and reversal status are retained with the recommendation and audit log. Re-running an evaluation does not duplicate recommendations.
+
+Apply `database/schema.sql` to an existing PostgreSQL database before using Scenario 2. Run the focused rules test with `npm run test:term-contract`, and build both applications with `npm run build`.
 
 ## Proof-of-concept boundaries
 
@@ -70,6 +88,8 @@ Set these values in `backend/.env` to enable AI predictions and the assistant. T
 - `AICORE_AUTH_URL`, `AICORE_CLIENT_ID`, `AICORE_CLIENT_SECRET`
 - `AICORE_API_URL`, `AICORE_DEPLOYMENT_ID`, `AICORE_RESOURCE_GROUP`
 - Optional `AICORE_INFERENCE_PATH` (defaults to `/v2/inference/deployments/{deploymentId}/chat/completions`) and `AICORE_API_VERSION` (sent as the `api-version` query parameter)
+
+For a Cloud Foundry deployment, set the same variables on the backend app with `cf set-env <app> <NAME> <VALUE>` and restart it. Use `AICORE_RESOURCE_GROUP=default` unless your AI Core deployment belongs to a different resource group; the deployment configuration ID is not the resource group. Do not commit the client secret.
 
 The backend obtains and briefly caches client-credentials tokens. The configured GPT deployment uses resource group `default` and API version `2024-10-21`; adjust these values for another deployment. Inference omits `temperature` because this model only accepts its default. If inference or response validation fails, invoice predictions are stored with confidence `0` and reason `AI unavailable`; rule-engine eligibility and manual Finance decisions remain authoritative. Apply the updated `database/schema.sql` to add the `ai_predictions` table.
 
@@ -184,6 +204,8 @@ All journal and reconciliation state changes, as well as each AI prediction, are
 - `GET /api/invoices` and `GET /api/invoices/:id`
 - `POST /api/invoices/upload` (multipart form field `file`, `.xlsx`, maximum 5 MB)
 - `POST /api/accruals/validate`, `POST /api/accruals/propose` and `POST /api/accruals/predict`
+- `GET /api/term-contracts?period=YYYY-MM`, `POST /api/term-contracts/upload` and `POST /api/term-contracts/evaluate`
+- `PATCH /api/term-contracts/:id/review` and `POST /api/term-contracts/:id/post`
 - `GET /api/invoices/:id/prediction`
 - `POST /api/assistant/ask`
 - `POST /api/journals`, `GET /api/journals`, `PATCH /api/journals/:id/approve`

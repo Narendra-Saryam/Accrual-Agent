@@ -1,4 +1,4 @@
-import { getInvoice, listInvoices } from "../services/invoiceService";
+import { getInvoice, listInvoices, updateInvoice } from "../services/invoiceService";
 import { importInvoiceWorkbook } from "../services/invoiceImport.service";
 import { latestInvoicePrediction } from "../services/prediction.service";
 import { asyncHandler, HttpError, pathParam } from "../types";
@@ -9,6 +9,10 @@ export const invoices = asyncHandler(async (req, res) => {
 
 export const invoiceById = asyncHandler(async (req, res) => {
   res.json(await getInvoice(pathParam(req, "id")));
+});
+
+export const editInvoice = asyncHandler(async (req, res) => {
+  res.json(await updateInvoice(pathParam(req, "id"), req.body));
 });
 
 export const invoicePrediction = asyncHandler(async (req, res) => {

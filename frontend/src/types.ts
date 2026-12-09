@@ -14,6 +14,7 @@ export type Invoice = {
   tax_code: string;
   goods_receipt: string | null;
   wbs: string | null;
+  cost_center: string | null;
   line_item_number: number;
   invoice_status: string;
   source_invoice_status: string | null;
@@ -27,6 +28,32 @@ export type Invoice = {
   eligibility_reason: string;
   allocated?: boolean;
 };
+
+export type EditableInvoiceFields = Partial<Pick<Invoice,
+  | "invoice_type"
+  | "transaction_type"
+  | "vendor_number"
+  | "vendor_name"
+  | "company_code"
+  | "invoice_number"
+  | "invoice_date"
+  | "currency"
+  | "amount"
+  | "gl_account"
+  | "gl_account_description"
+  | "tax_code"
+  | "goods_receipt"
+  | "wbs"
+  | "cost_center"
+  | "line_item_number"
+  | "source_invoice_status"
+  | "verification_date"
+  | "erp_integration_date"
+  | "submitted_at"
+  | "service_period_start"
+  | "service_period_end"
+  | "confirmation_note"
+>>;
 
 export type JournalLine = {
   invoiceId: string;
@@ -109,4 +136,88 @@ export type InvoiceImportResult = {
   invoiceDateEnd: string;
   companyCodes: string[];
   currencies: string[];
+};
+
+export type TermContractGRN = {
+  materialDocument: string;
+  postingDate: string;
+  movementType: string;
+};
+
+export type TermContractSources = {
+  sap: {
+    source: string;
+    materialText: string;
+    contractPeriodSource: string;
+    contractStartDate: string;
+    contractEndDate: string;
+    grnHistory: TermContractGRN[];
+    relevantGRNs?: TermContractGRN[];
+  };
+  anacle: {
+    source: string;
+    createdThrough: string;
+    purchaseOrderNumber?: string | null;
+    itemNumber?: string | null;
+    agreedContractAmount: number | null;
+    contractAmountSource?: string | null;
+    scheduledMonthlyAmount?: number | null;
+    monthlyAmount?: number | null;
+    amountMethod?: string | null;
+  };
+  sourceWorkbook: string;
+  relatedAccrual?: {
+    recommendationId: string;
+    period: string;
+    postingDocumentReference: string | null;
+    amount: number;
+  };
+};
+
+export type TermContractRecommendation = {
+  id: string;
+  po_number: string;
+  item_number: string;
+  company_code: string;
+  currency: string;
+  service_description: string;
+  service_type: string;
+  contract_start_date: string;
+  contract_end_date: string;
+  accounting_period: string;
+  action_type: "Accrual" | "Reversal";
+  grn_status: string;
+  anacle_monthly_amount: number | null;
+  proposed_amount: number | null;
+  amount_method: string | null;
+  confidence: number;
+  status: string;
+  reason: string;
+  source_details: TermContractSources;
+  related_accrual_id: string | null;
+  related_accrual_document_reference: string | null;
+  finance_review_comment: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  posting_document_reference: string | null;
+  posted_at: string | null;
+  reversal_document_reference: string | null;
+  reversed_at: string | null;
+};
+
+export type TermContractImport = {
+  id: string;
+  original_filename: string;
+  created_at: string;
+  po_item_count: number;
+  schedule_count: number;
+  grn_history_count: number;
+};
+
+export type TermContractResult = {
+  period: string;
+  latestImport: TermContractImport | null;
+  recommendations: TermContractRecommendation[];
+  created?: number;
+  warnings?: string[];
 };

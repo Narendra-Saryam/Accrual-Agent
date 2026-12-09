@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS esker_invoices (
   tax_code TEXT NOT NULL,
   goods_receipt TEXT,
   wbs TEXT,
+  cost_center TEXT,
   line_item_number INTEGER NOT NULL,
   invoice_status TEXT NOT NULL CHECK (invoice_status IN ('Pending approval', 'Needs confirmation', 'Already posted', 'Future period')),
   source_invoice_status TEXT,
@@ -30,6 +31,7 @@ CREATE TABLE IF NOT EXISTS esker_invoices (
 ALTER TABLE esker_invoices ADD COLUMN IF NOT EXISTS source_invoice_status TEXT;
 ALTER TABLE esker_invoices ADD COLUMN IF NOT EXISTS erp_integration_date DATE;
 ALTER TABLE esker_invoices ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMPTZ;
+ALTER TABLE esker_invoices ADD COLUMN IF NOT EXISTS cost_center TEXT;
 ALTER TABLE esker_invoices DROP CONSTRAINT IF EXISTS esker_invoices_amount_check;
 
 CREATE TABLE IF NOT EXISTS journals (
@@ -87,3 +89,96 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   details JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS term_contract_imports (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  original_filename TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS term_contract_po_items (
+  po_number TEXT NOT NULL,
+  item_number TEXT NOT NULL,
+  company_code TEXT NOT NULL,
+  currency CHAR(3) NOT NULL,
+  created_through TEXT NOT NULL,
+  material_text TEXT NOT NULL,
+  service_description TEXT NOT NULL,
+  service_type TEXT NOT NULL,
+  contract_period_source TEXT NOT NULL,
+  anacle_po_number TEXT,
+  anacle_item_number TEXT,
+  contract_start_date DATE NOT NULL,
+  contract_end_date DATE NOT NULL,
+  agreed_contract_amount NUMERIC(14, 2),
+  source_import_id UUID NOT NULL REFERENCES term_contract_imports(id),
+  PRIMARY KEY (po_number, item_number),
+  CHECK (contract_end_date >= contract_start_date),
+  CHECK (agreed_contract_amount IS NULL OR agreed_contract_amount > 0)
+);
+
+ALTER TABLE term_contract_po_items ADD COLUMN IF NOT EXISTS anacle_po_number TEXT;
+ALTER TABLE term_contract_po_items ADD COLUMN IF NOT EXISTS anacle_item_number TEXT;
+
+CREATE TABLE IF NOT EXISTS term_contract_monthly_amounts (
+  po_number TEXT NOT NULL,
+  item_number TEXT NOT NULL,
+  period CHAR(7) NOT NULL,
+  monthly_amount NUMERIC(14, 2) NOT NULL CHECK (monthly_amount > 0),
+  source_import_id UUID NOT NULL REFERENCES term_contract_imports(id),
+  PRIMARY KEY (po_number, item_number, period)
+);
+
+CREATE TABLE IF NOT EXISTS term_contract_grn_history (
+  po_number TEXT NOT NULL,
+  item_number TEXT NOT NULL,
+  material_document TEXT NOT NULL,
+  posting_date DATE NOT NULL,
+  movement_type TEXT NOT NULL,
+  source_import_id UUID NOT NULL REFERENCES term_contract_imports(id),
+  PRIMARY KEY (po_number, item_number, material_document, posting_date)
+);
+
+CREATE TABLE IF NOT EXISTS term_contract_recommendations (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  po_number TEXT NOT NULL,
+  item_number TEXT NOT NULL,
+  company_code TEXT NOT NULL,
+  currency CHAR(3) NOT NULL,
+  service_description TEXT NOT NULL,
+  service_type TEXT NOT NULL,
+  contract_start_date DATE NOT NULL,
+  contract_end_date DATE NOT NULL,
+  accounting_period CHAR(7) NOT NULL,
+  action_type TEXT NOT NULL CHECK (action_type IN ('Accrual', 'Reversal')),
+  grn_status TEXT NOT NULL,
+  anacle_monthly_amount NUMERIC(14, 2),
+  proposed_amount NUMERIC(14, 2),
+  amount_method TEXT,
+  confidence NUMERIC(5, 2) NOT NULL CHECK (confidence BETWEEN 0 AND 100),
+  status TEXT NOT NULL CHECK (status IN ('Pending Finance Review', 'Needs Data', 'Approved', 'Returned', 'Superseded', 'Posted', 'Reversed')),
+  reason TEXT NOT NULL,
+  source_details JSONB NOT NULL DEFAULT '{}'::jsonb,
+  source_import_id UUID NOT NULL REFERENCES term_contract_imports(id),
+  related_accrual_id UUID REFERENCES term_contract_recommendations(id),
+  finance_review_comment TEXT,
+  reviewed_by TEXT,
+  reviewed_at TIMESTAMPTZ,
+  posting_document_reference TEXT,
+  posted_by TEXT,
+  posted_at TIMESTAMPTZ,
+  reversal_document_reference TEXT,
+  reversed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (proposed_amount IS NULL OR proposed_amount > 0)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_term_contract_accrual_period_unique
+  ON term_contract_recommendations (po_number, item_number, accounting_period)
+  WHERE action_type = 'Accrual';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_term_contract_reversal_unique
+  ON term_contract_recommendations (po_number, item_number, accounting_period)
+  WHERE action_type = 'Reversal';
+CREATE INDEX IF NOT EXISTS idx_term_contract_recommendations_period
+  ON term_contract_recommendations (accounting_period, created_at DESC);

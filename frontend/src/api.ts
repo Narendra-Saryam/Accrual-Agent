@@ -1,4 +1,14 @@
-import type { AuditLog, Invoice, InvoiceImportResult, Journal, Prediction, ValidationResult } from "./types";
+import type {
+  AuditLog,
+  EditableInvoiceFields,
+  Invoice,
+  InvoiceImportResult,
+  Journal,
+  Prediction,
+  TermContractResult,
+  TermContractRecommendation,
+  ValidationResult,
+} from "./types";
 
 const API_URL = import.meta.env.VITE_API_URL ?? (import.meta.env.DEV ? "http://localhost:4000/api" : "/api");
 let csrfTokenPromise: Promise<string> | undefined;
@@ -48,6 +58,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+async function requestText(path: string): Promise<string> {
+  const response = await fetchApi(path);
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(body?.error ?? `Request failed (${response.status}).`);
+  }
+  return response.text();
+}
+
 export const api = {
   invoices: (period = "2026-11") =>
     request<Invoice[]>(`/invoices?period=${encodeURIComponent(period)}`),
@@ -61,7 +80,46 @@ export const api = {
     }
     return response.json() as Promise<InvoiceImportResult>;
   },
+  termContractRecommendations: (period: string) =>
+    request<TermContractResult>(`/term-contracts?period=${encodeURIComponent(period)}`),
+  uploadTermContractWorkbook: async (file: File) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    const response = await fetchApi("/term-contracts/upload", { method: "POST", body: formData });
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(body?.error ?? `Request failed (${response.status}).`);
+    }
+    return response.json() as Promise<{
+      importId: string;
+      originalName: string;
+      poItems: number;
+      anacleMonthlyAmounts: number;
+      sapHistoryRows: number;
+      anacleCreatedPOItems: number;
+    }>;
+  },
+  evaluateTermContracts: (period: string) =>
+    request<TermContractResult>("/term-contracts/evaluate", {
+      method: "POST",
+      body: JSON.stringify({ period }),
+    }),
+  reviewTermContractRecommendation: (id: string, decision: "approve" | "return", comment = "") =>
+    request<TermContractRecommendation>(`/term-contracts/${encodeURIComponent(id)}/review`, {
+      method: "PATCH",
+      body: JSON.stringify({ decision, comment }),
+    }),
+  postTermContractRecommendation: (id: string) =>
+    request<TermContractRecommendation>(`/term-contracts/${encodeURIComponent(id)}/post`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
   invoice: (id: string) => request<Invoice>(`/invoices/${id}`),
+  updateInvoice: (id: string, fields: EditableInvoiceFields) =>
+    request<Invoice>(`/invoices/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(fields),
+    }),
   validate: (body: { period: string; companyCode: string; currency: string }) =>
     request<ValidationResult>("/accruals/validate", { method: "POST", body: JSON.stringify(body) }),
   predict: (body: { period: string; companyCode: string; currency: string; lineIds?: string[] }) =>
@@ -82,4 +140,6 @@ export const api = {
     request<Journal>(`/journals/${id}/evidence`, { method: "POST", body: JSON.stringify(body) }),
   reverse: (id: string) => request<Journal>(`/journals/${id}/reverse`, { method: "POST", body: JSON.stringify({}) }),
   audit: () => request<AuditLog[]>("/audit-logs"),
+  wsdlSingle: () => requestText("/settings/wsdl/single"),
+  wsdlBulk: () => requestText("/settings/wsdl/bulk"),
 };

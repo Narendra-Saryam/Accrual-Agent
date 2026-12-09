@@ -38,7 +38,7 @@ export async function validateAccrual(input: ValidationInput) {
   );
   const lines = rows.map((line) => {
     const missing: string[] = [];
-    for (const field of ["vendor_number", "invoice_number", "gl_account", "tax_code", "currency"]) {
+    for (const field of ["vendor_number", "invoice_number", "gl_account", "tax_code", "currency", "cost_center"]) {
       if (!line[field]) missing.push(field);
     }
     let reason: string | null = null;

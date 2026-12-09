@@ -20,11 +20,12 @@ test("parses invoice worksheets, skips summary rows, and makes line numbers uniq
     "G/L account (line)",
     "Line item numbers (line)",
     "Invoice status",
+    "Cost Center",
   ]);
-  invoices.addRow(["Example Vendor", "SG01", "INV-1", new Date("2026-10-01T00:00:00Z"), "SGD", -12.5, "600100", 1, "Paid"]);
-  invoices.addRow(["Example Vendor", "SG01", "INV-1", new Date("2026-10-01T00:00:00Z"), "SGD", 25, "600100", 1, "Pending payment"]);
-  invoices.addRow(["Example Vendor", "SG01", "INV-2", new Date("2026-10-02T00:00:00Z"), "SGD", 40, "600100", null, "Pending approval"]);
-  invoices.addRow(["Example Vendor", "SG01", "SUMMARY", new Date("2026-10-02T00:00:00Z"), "SGD", 1, "600100", 3, "Total number of records"]);
+  invoices.addRow(["Example Vendor", "SG01", "INV-1", new Date("2026-10-01T00:00:00Z"), "SGD", -12.5, "600100", 1, "Paid", "CC-OPS"]);
+  invoices.addRow(["Example Vendor", "SG01", "INV-1", new Date("2026-10-01T00:00:00Z"), "SGD", 25, "600100", 1, "Pending payment", "CC-FIN"]);
+  invoices.addRow(["Example Vendor", "SG01", "INV-2", new Date("2026-10-02T00:00:00Z"), "SGD", 40, "600100", null, "Pending approval", null]);
+  invoices.addRow(["Example Vendor", "SG01", "SUMMARY", new Date("2026-10-02T00:00:00Z"), "SGD", 1, "600100", 3, "Total number of records", null]);
 
   const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
   const parsed = await parseInvoiceWorkbook(buffer, "invoice-export.xlsx");
@@ -37,5 +38,7 @@ test("parses invoice worksheets, skips summary rows, and makes line numbers uniq
   assert.equal(parsed.invoices[0].confirmation_note, null);
   assert.equal(parsed.invoices[1].invoice_status, "Pending approval");
   assert.equal(parsed.invoices[0].amount, -12.5);
+  assert.equal(parsed.invoices[0].cost_center, "CC-OPS");
+  assert.equal(parsed.invoices[2].cost_center, null);
   assert.equal(new Set(parsed.invoices.map((row) => `${row.invoice_number}:${row.line_item_number}`)).size, 3);
 });
