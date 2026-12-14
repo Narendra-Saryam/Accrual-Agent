@@ -7,6 +7,55 @@ export type ValidationInput = {
   currency?: string;
 };
 
+export type ValidationLine = {
+  id: string;
+  invoiceNumber: string;
+  vendorName: string;
+  companyCode: string;
+  vendorNumber: string | null;
+  amount: number;
+  currency: string;
+  status: string;
+  awaitingConfirmation: boolean;
+  confirmationRequired: boolean;
+  eligible: boolean;
+  reason: string | null;
+};
+
+export type ValidationInvoice = {
+  companyCode: string;
+  vendorNumber: string | null;
+  invoiceNumber: string;
+  eligible: boolean;
+  reason: string | null;
+  lines: ValidationLine[];
+};
+
+export function groupValidationLines(lines: ValidationLine[]): ValidationInvoice[] {
+  const grouped = new Map<string, ValidationInvoice>();
+  for (const line of lines) {
+    const key = JSON.stringify([line.companyCode, line.vendorNumber, line.invoiceNumber]);
+    let invoice = grouped.get(key);
+    if (!invoice) {
+      invoice = {
+        companyCode: line.companyCode,
+        vendorNumber: line.vendorNumber,
+        invoiceNumber: line.invoiceNumber,
+        eligible: true,
+        reason: null,
+        lines: [],
+      };
+      grouped.set(key, invoice);
+    }
+    invoice.lines.push(line);
+    if (!line.eligible) {
+      invoice.eligible = false;
+      if (invoice.reason === null && line.reason !== null) invoice.reason = line.reason;
+    }
+  }
+  return [...grouped.values()];
+}
+
 export async function validateAccrual(input: ValidationInput) {
   const period = input.period ?? "2026-11";
   const companyCode = input.companyCode ?? "CA01";
@@ -29,7 +78,10 @@ export async function validateAccrual(input: ValidationInput) {
       EXISTS (SELECT 1 FROM journal_lines jl JOIN journals j ON j.id = jl.journal_id
               WHERE jl.invoice_id = i.id AND j.status IN ('Draft', 'Approved', 'Posted')) AS allocated,
       (SELECT count(*) FROM esker_invoices d
-       WHERE d.invoice_number = i.invoice_number AND d.line_item_number = i.line_item_number) > 1 AS is_duplicate
+       WHERE d.company_code = i.company_code
+         AND d.vendor_number IS NOT DISTINCT FROM i.vendor_number
+         AND d.invoice_number = i.invoice_number
+         AND d.line_item_number = i.line_item_number) > 1 AS is_duplicate
      FROM esker_invoices i
      WHERE i.company_code = $2 AND i.currency = $3
        AND LOWER(BTRIM(COALESCE(i.source_invoice_status, ''))) NOT IN ('paid', 'paid in full', 'fully paid')
@@ -38,7 +90,9 @@ export async function validateAccrual(input: ValidationInput) {
   );
   const lines = rows.map((line) => {
     const missing: string[] = [];
-    for (const field of ["vendor_number", "invoice_number", "gl_account", "tax_code", "currency", "cost_center"]) {
+    const mandatoryFields = ["vendor_number", "invoice_number", "gl_account", "tax_code", "currency"];
+    if (!process.env.DEFAULT_COST_CENTER?.trim()) mandatoryFields.push("cost_center");
+    for (const field of mandatoryFields) {
       if (!line[field]) missing.push(field);
     }
     let reason: string | null = null;
@@ -53,6 +107,8 @@ export async function validateAccrual(input: ValidationInput) {
       id: line.id,
       invoiceNumber: line.invoice_number,
       vendorName: line.vendor_name,
+      companyCode: line.company_code,
+      vendorNumber: line.vendor_number,
       amount: Number(line.amount),
       currency: line.currency,
       status: line.eligibility_status,
@@ -62,6 +118,22 @@ export async function validateAccrual(input: ValidationInput) {
       reason: reason ?? (awaitingConfirmation ? line.confirmation_note ?? "Finance confirmation of the service period is required." : null),
     };
   });
+  const invoices = groupValidationLines(lines);
+  const allLineIds = invoices.flatMap((invoice) => invoice.lines.map((line) => line.id));
+  const readyLineIds = invoices
+    .filter((invoice) => invoice.eligible)
+    .flatMap((invoice) => invoice.lines.map((line) => line.id));
+  if (allLineIds.length > 0) {
+    await pool.query(
+      `UPDATE esker_invoices
+       SET accrual_status = CASE
+         WHEN id = ANY($1::uuid[]) THEN 'Ready for Approval'
+         ELSE 'Needs Fix'
+       END
+       WHERE id = ANY($2::uuid[])`,
+      [readyLineIds, allLineIds],
+    );
+  }
   return {
     period,
     companyCode,
@@ -72,7 +144,7 @@ export async function validateAccrual(input: ValidationInput) {
       { name: "Currency", status: "passed" },
       { name: "Duplicate check", status: lines.some((line) => line.reason?.startsWith("Duplicate")) ? "failed" : "passed" },
     ],
-    lines,
+    invoices,
     eligibleAmount: lines.filter((line) => line.eligible).reduce((sum, line) => sum + line.amount, 0),
   };
 }
@@ -86,7 +158,8 @@ export async function proposeAccrual(input: ValidationInput & {
     throw new HttpError(400, "Select at least one invoice line.");
   }
   const validation = await validateAccrual(input);
-  const selected = validation.lines.filter((line) => input.lineIds!.includes(line.id));
+  const selected = validation.invoices.flatMap((invoice) => invoice.lines)
+    .filter((line) => input.lineIds!.includes(line.id));
   if (selected.length !== new Set(input.lineIds).size) {
     throw new HttpError(400, "One or more selected lines are not available for this company, period, or currency.");
   }

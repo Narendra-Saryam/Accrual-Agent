@@ -195,8 +195,10 @@ export async function listInvoices(filters: Record<string, string>) {
     }
   };
   addFilter("company_code", filters.companyCode);
+  addFilter("currency", filters.currency);
   addFilter("vendor_name", filters.vendor);
   addFilter("invoice_status", filters.status);
+  addFilter("accrual_status", filters.accrualStatus);
   if (filters.search) {
     values.push(`%${filters.search}%`);
     conditions.push(`(invoice_number ILIKE $${values.length} OR vendor_name ILIKE $${values.length} OR vendor_number ILIKE $${values.length})`);

@@ -9,6 +9,7 @@
     "build": "npm --prefix backend run build && npm --prefix frontend run build",
     "start": "node backend/dist/server.js",
     "db:init:pg": "node backend/dist/scripts/initPostgres.js",
+    "db:reset": "node backend/dist/scripts/resetData.js",
     "postinstall": "npm --prefix backend install --omit=dev",
     "test:aicore": "npm --prefix backend run test:aicore",
     "test:term-contract": "npm --prefix backend run test:term-contract"

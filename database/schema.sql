@@ -2,7 +2,7 @@ CREATE TABLE IF NOT EXISTS esker_invoices (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   invoice_type TEXT NOT NULL,
   transaction_type TEXT NOT NULL,
-  vendor_number TEXT NOT NULL,
+  vendor_number TEXT,
   vendor_name TEXT NOT NULL,
   company_code TEXT NOT NULL,
   invoice_number TEXT NOT NULL,
@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS esker_invoices (
   cost_center TEXT,
   line_item_number INTEGER NOT NULL,
   invoice_status TEXT NOT NULL CHECK (invoice_status IN ('Pending approval', 'Needs confirmation', 'Already posted', 'Future period')),
+  accrual_status TEXT NOT NULL DEFAULT 'Needs Validation',
   source_invoice_status TEXT,
   verification_date DATE,
   erp_integration_date DATE,
@@ -25,13 +26,31 @@ CREATE TABLE IF NOT EXISTS esker_invoices (
   service_period_end DATE,
   confirmation_note TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE (invoice_number, line_item_number)
+  CONSTRAINT esker_invoices_identity_unique
+    UNIQUE (company_code, vendor_number, invoice_number, line_item_number)
 );
 
 ALTER TABLE esker_invoices ADD COLUMN IF NOT EXISTS source_invoice_status TEXT;
 ALTER TABLE esker_invoices ADD COLUMN IF NOT EXISTS erp_integration_date DATE;
 ALTER TABLE esker_invoices ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMPTZ;
 ALTER TABLE esker_invoices ADD COLUMN IF NOT EXISTS cost_center TEXT;
+ALTER TABLE esker_invoices ADD COLUMN IF NOT EXISTS accrual_status TEXT NOT NULL DEFAULT 'Needs Validation';
+ALTER TABLE esker_invoices ALTER COLUMN vendor_number DROP NOT NULL;
+ALTER TABLE esker_invoices DROP CONSTRAINT IF EXISTS esker_invoices_invoice_number_line_item_number_key;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conname = 'esker_invoices_identity_unique'
+      AND conrelid = 'esker_invoices'::regclass
+  ) THEN
+    ALTER TABLE esker_invoices
+      ADD CONSTRAINT esker_invoices_identity_unique
+      UNIQUE (company_code, vendor_number, invoice_number, line_item_number);
+  END IF;
+END
+$$;
 ALTER TABLE esker_invoices DROP CONSTRAINT IF EXISTS esker_invoices_amount_check;
 
 CREATE TABLE IF NOT EXISTS journals (

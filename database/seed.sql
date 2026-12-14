@@ -23,4 +23,4 @@ INSERT INTO esker_invoices (
 ('Standard', 'Cloud services', '100088', 'Amazon Web Services Singapore', 'CA01', 'AWS-INV-998721', '2026-11-12', 'SGD', 900.00, '610150', 'Cloud support plan', 'TX', NULL, 'PRJ-CLD-07', 3, 'Needs confirmation', '2026-11-15', '2026-11-01', '2026-11-30', 'Confirm cloud usage service period with Finance'),
 ('Standard', 'Logistics', '100096', 'DHL Express Singapore Pte Ltd', 'CA01', 'DHL-8800-2611', '2026-11-17', 'SGD', 760.00, '660100', 'Freight and delivery', 'TX', 'GR-CA01-8800', NULL, 1, 'Pending approval', '2026-11-19', '2026-11-01', '2026-11-30', NULL),
 ('Standard', 'Logistics', '100096', 'DHL Express Singapore Pte Ltd', 'CA01', 'DHL-8800-2611', '2026-11-17', 'SGD', 240.00, '660110', 'Import handling charges', 'TX', 'GR-CA01-8800', NULL, 2, 'Pending approval', '2026-11-19', '2026-11-01', '2026-11-30', NULL)
-ON CONFLICT (invoice_number, line_item_number) DO NOTHING;
+ON CONFLICT (company_code, vendor_number, invoice_number, line_item_number) DO NOTHING;

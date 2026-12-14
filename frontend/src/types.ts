@@ -2,7 +2,7 @@ export type Invoice = {
   id: string;
   invoice_type: string;
   transaction_type: string;
-  vendor_number: string;
+  vendor_number: string | null;
   vendor_name: string;
   company_code: string;
   invoice_number: string;
@@ -17,6 +17,7 @@ export type Invoice = {
   cost_center: string | null;
   line_item_number: number;
   invoice_status: string;
+  accrual_status: string;
   source_invoice_status: string | null;
   verification_date: string | null;
   erp_integration_date: string | null;
@@ -63,6 +64,11 @@ export type JournalLine = {
   glDescription: string;
   amount: number;
   creditAccount: string;
+  costCenter: string | null;
+  wbs: string | null;
+  taxCode: string | null;
+  invoiceDate: string | null;
+  lineItemNumber: number;
 };
 
 export type Journal = {
@@ -84,6 +90,13 @@ export type Journal = {
   variance?: number | null;
 };
 
+export type JournalPostingResult = {
+  posted: boolean;
+  documentNumber: string | null;
+  responseXml: string;
+  journal?: Journal;
+};
+
 export type AuditLog = {
   id: string;
   user_name: string;
@@ -98,6 +111,8 @@ export type ValidationLine = {
   id: string;
   invoiceNumber: string;
   vendorName: string;
+  companyCode: string;
+  vendorNumber: string | null;
   amount: number;
   currency: string;
   status: string;
@@ -107,12 +122,21 @@ export type ValidationLine = {
   reason: string | null;
 };
 
+export type ValidationInvoice = {
+  companyCode: string;
+  vendorNumber: string | null;
+  invoiceNumber: string;
+  eligible: boolean;
+  reason: string | null;
+  lines: ValidationLine[];
+};
+
 export type ValidationResult = {
   period: string;
   companyCode: string;
   currency: string;
   checks: { name: string; status: string }[];
-  lines: ValidationLine[];
+  invoices: ValidationInvoice[];
   eligibleAmount: number;
 };
 

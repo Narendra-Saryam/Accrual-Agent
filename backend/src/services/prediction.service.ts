@@ -7,7 +7,7 @@ import { validateAccrual, type ValidationInput } from "./accrualService";
 type InvoiceLine = {
   id: string;
   invoice_number: string;
-  vendor_number: string;
+  vendor_number: string | null;
   vendor_name: string;
   gl_account: string;
   wbs: string | null;
@@ -125,7 +125,8 @@ export async function predictAccrualLines(input: PredictionInput): Promise<AiPre
     throw new HttpError(400, "Provide one or more invoice line IDs, or omit lineIds to predict all eligible lines.");
   }
   const validation = await validateAccrual(input);
-  const eligible = validation.lines.filter((line) => line.eligible);
+  const eligible = validation.invoices.flatMap((invoice) => invoice.lines)
+    .filter((line) => line.eligible);
   let selected = eligible;
   if (input.lineIds) {
     const requestedIds = new Set(input.lineIds);

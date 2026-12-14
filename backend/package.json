@@ -8,6 +8,8 @@
     "test:authz": "tsx --test src/middleware/authorization.test.ts",
     "test:aicore": "tsx src/scripts/testAicore.ts",
     "test:invoice-import": "tsx --test src/services/invoiceImport.service.test.ts",
+    "test:sap-mapper": "tsx --test src/services/SapSoapMapper.test.ts",
+    "test:sap-response": "tsx --test src/services/sapResponse.test.ts",
     "test:term-contract": "tsx --test src/services/termContractRules.test.ts src/services/termContractImport.service.test.ts",
     "start": "node dist/server.js"
   },

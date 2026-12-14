@@ -1,8 +1,8 @@
 # KUOK Accrual
 
-KUOK Accrual is a full-stack Esker invoice accrual proof-of-concept. It includes a React + TypeScript + Vite frontend, an Express + TypeScript REST API, and a PostgreSQL schema with sample Esker invoice lines.
+KUOK Accrual is a full-stack invoice accrual application. It includes a React + TypeScript + Vite frontend, an Express + TypeScript REST API, and a PostgreSQL schema for Esker invoice lines.
 
-The app simulates Esker data acquisition and SAP ERP posting. Optional AI predictions and invoice Q&A use SAP AI Core; they are advisory only and do not determine eligibility, approve, or post journals. The `mta.yaml` deployment uses SAP XSUAA and an Application Router for authentication and role-based API access.
+The app imports Esker invoice data from Excel workbooks and prepares accrual journals for Finance review and SAP posting. Optional AI predictions and invoice Q&A use SAP AI Core; they are advisory only and do not determine eligibility or approve journals. The `mta.yaml` deployment uses SAP XSUAA and an Application Router for authentication and role-based API access. After Finance approval, the Invoice Accruals workflow posts the journal to SAP S/4HANA, stores the returned accounting document number, and keeps the GL CSV export available. Settings includes a separate SAP Integration Test that can send manually supplied SOAP payloads to the configured S/4HANA service.
 
 ## Requirements
 
@@ -21,7 +21,7 @@ createdb accrual_agent
 psql -d accrual_agent -f database/schema.sql
 ```
 
-Optional demo seed rows can be added with `psql -d accrual_agent -f database/seed.sql`.
+Optional local sample rows can be added with `psql -d accrual_agent -f database/seed.sql`.
 
 ## Import invoice data from Excel
 
@@ -31,11 +31,11 @@ The invoice worksheet should include vendor name, company code, invoice number, 
 
 Raw invoice statuses are preserved separately. "Paid", "Paid in full" and "Fully paid" lines are excluded from invoice listings and accrual proposals; "Pending payment" lines are mapped to **Pending approval**. Unknown source statuses are marked **Needs confirmation** so Finance can confirm eligibility. Credit and zero-value lines remain visible for review but cannot be allocated to an accrual journal. After import, company and currency filters are populated from the imported data; KPI totals are scoped to one currency at a time.
 
-The Dashboard invoice table includes the imported line fields and current eligibility details in a horizontally scrollable view, with 10 rows per page by default. The separate **Invoice Accruals** page opens directly to the **Acquire data** workflow step, with workbook upload and the full processing stepper available without a separate Start processing action. Proceed through validation, allocation, approval, simulated posting and completion from this page; the **Journal Documents** action remains available in its header.
+The Dashboard invoice table includes the imported line fields and current eligibility details in a horizontally scrollable view, with 10 rows per page by default. The separate **Invoice Accruals** page opens directly to the **Acquire data** workflow step, with workbook upload and the full processing stepper available without a separate Start processing action. Proceed through validation, allocation, approval and SAP posting from this page; the **Journal Documents** action remains available in its header. Approved journals are posted to SAP S/4HANA from the workflow, and the returned document number is stored on the journal.
 
-## Scenario 2: PO Term Contract Accruals
+## Term Contract Accruals
 
-Open **PO Term Contract Accruals** under Other Scenarios. The workflow is isolated from Esker Invoice Accruals and uses a separate upload, API and set of database tables. There is no live SAP or Anacle integration in this proof of concept; source data must be provided in an `.xlsx` workbook, and no sample PO amounts or GRN transactions are preloaded.
+Open **Term Contract Accruals** under **Scenarios**. The workflow is isolated from Esker Invoice Accruals and uses a separate upload, API and set of database tables. Source data is provided in an `.xlsx` workbook, and no sample PO amounts or GRN transactions are preloaded.
 
 The workbook must contain:
 
@@ -47,13 +47,13 @@ Select an accounting month and choose **Evaluate period** after importing. The s
 
 An eligible month without a movement type `101` receipt creates a recommendation in **Pending Finance Review**. A later-month receipt can create a reversal recommendation only when exactly one earlier posted accrual for that PO item remains unreversed. If multiple accrual periods are outstanding, the system raises a Finance clarification warning instead of guessing which period the receipt settles. Each accrual is unique per PO, item, and accounting period; a reversal is unique per related accrual and reversal period.
 
-Finance Approvers (or Admins) must explicitly approve a recommendation before using **Simulate posting** or **Simulate reversal**. These actions generate demo document references only; they do not post to SAP. Source text, uploaded monthly amounts, GRN posting dates/documents, Finance decisions, posting references, and reversal status are retained with the recommendation and audit log. Re-running an evaluation does not duplicate recommendations.
+Finance Approvers (or Admins) must explicitly approve a recommendation. Approval is the final workflow step in this application. Source text, uploaded monthly amounts, GRN posting dates/documents, Finance decisions, posting references, and reversal status are retained with the recommendation and audit log. This application does not post term contract accruals to SAP. Re-running an evaluation does not duplicate recommendations.
 
 Apply `database/schema.sql` to an existing PostgreSQL database before using Scenario 2. Run the focused rules test with `npm run test:term-contract`, and build both applications with `npm run build`.
 
-## Proof-of-concept boundaries
+## Data and integration boundaries
 
-The current workflow is a demo using uploaded Esker-style Excel data. It does not call an Esker API or connect to SAP HANA. AI predictions are advisory; Finance approval remains in the workflow, and posting and reversal create simulated records only. Use representative, non-sensitive workbook data for demonstrations. These boundaries preserve the current upload and review flow while leaving room to define and build production integrations after the PRD and API requirements are agreed.
+The application uses uploaded Esker Excel data and does not call an Esker API or connect to SAP HANA. AI predictions are advisory; Finance approval remains in the workflow. After approval, Invoice Accruals posts the journal to SAP S/4HANA through the configured destination, stores the returned accounting document number, and keeps the GL CSV export available. The separate SAP Integration Test in Settings can also send manually supplied SOAP payloads to the configured S/4HANA service. Use representative, non-sensitive workbook data.
 
 Re-apply `database/schema.sql` to an existing external PostgreSQL database before importing so the source-status and Excel date columns are added:
 
@@ -79,7 +79,7 @@ npm --prefix frontend install
 npm run dev
 ```
 
-The API is available at `http://localhost:4000/api` and the Vite app at `http://localhost:5173`. Configure `PORT`, `DATABASE_URL`, `FRONTEND_ORIGIN` and optionally `ACCRUAL_LIABILITY_ACCOUNT` in `backend/.env`. The API now requires XSUAA credentials and a valid token; for end-to-end local login, use the Application Router workflow below instead of calling the backend directly. The local database data persists between runs and is ignored by Git.
+The API is available at `http://localhost:4000/api` and the Vite app at `http://localhost:5173`. Configure `PORT`, `DATABASE_URL`, `FRONTEND_ORIGIN`, `DEFAULT_COST_CENTER` and optionally `SAP_POSTING_USER` and `ACCRUAL_LIABILITY_ACCOUNT` in `backend/.env`. `DEFAULT_COST_CENTER` is required for Invoice Accruals posting and must be a valid SAP cost center for the posting company code. The API now requires XSUAA credentials and a valid token; for end-to-end local login, use the Application Router workflow below instead of calling the backend directly. The local database data persists between runs and is ignored by Git.
 
 ## SAP AI Core
 
@@ -121,7 +121,19 @@ npm --prefix frontend install
 npm run build
 mbt build -t mta_archives
 cf deploy mta_archives/kuok-accrual-app_1.0.0.mtar
+cf set-env kuok-accrual-backend DEFAULT_COST_CENTER <optional-fallback-cost-center>
+cf set-env kuok-accrual-backend SAP_POSTING_USER <sap-user>
+cf restage kuok-accrual-backend
 ```
+
+The cost center for each SAP line comes from the imported invoice row (`Cost center` column in the Esker export). `DEFAULT_COST_CENTER` is only a fallback for rows that have no cost center, so a single deployment can post several company codes as long as each sheet carries the right cost center per row. A journal cannot be posted if a selected row has neither value. `SAP_POSTING_USER` is optional and defaults to `MARK9-BATCH`. `SAP_JOURNAL_MESSAGE_SHAPE` selects the SOAP message shape and defaults to `bulk`:
+
+- `bulk` builds `JournalEntryBulkCreateRequest` and posts it to `.../journalentrycreaterequestconfi/...`. This is the working DEV contract: that endpoint's WSDL declares `JournalEntryBulkCreateRequest` as its input message.
+- `single` builds a bare `JournalEntryCreateRequest` and posts it to the same endpoint. Keep it only as a rollback switch; SAP's XI mapping rejects it in DEV.
+
+Do not post to `.../journalentrybulkcreationreques/...`: in DEV that endpoint returns a generic `Web service processing error` fault even for a valid bulk payload. The manual settings routes (`/api/settings/post/single` and `/api/settings/post/bulk`) still target their respective endpoints for diagnostics.
+
+Journal posting uses the selected journal's period, not today's date: `PostingDate` is the last day of that period and `ReversalDate` is the first day of the following month. This keeps the entry inside the posting period finance has opened in SAP; a closed period fails with `Posting period <period> <year> is not open for variant <company>`. Tax codes from the sheet are omitted from the accrual items by default because SAP rejects them with `Tax statement item missing for tax code <code>` (the balancing line carries no tax). Set `SAP_INCLUDE_TAX_CODE=true` only if the target interface posts a real tax statement line.
 
 The MTA creates the `kuok-accrual-xsuaa` service from `xs-security.json` and binds it to both apps; it also binds the existing `PostgreSQL_DEV` service to the backend. The MTA module and XSUAA names have changed from `accrual-management-*` to `kuok-accrual-*`. Deploying this renamed MTA creates new Cloud Foundry apps and a new XSUAA service; it does not rename or remove the existing apps or service. Verify the new deployment and assign users to its new KUOK Accrual role collections before retiring any old resources. The existing `accrual-xsuaa` instance is left untouched because its reported generated `xsappname` and `shared` tenant mode do not match the application descriptor. XSUAA app names are fixed at service creation, and changing tenant mode can require replacing an instance. The XSUAA redirect allow-list includes the current `ap11` Cloud Foundry domain and the local router callback; replace the CF domain with the target landscape's domain when deploying elsewhere.
 
@@ -142,7 +154,7 @@ When binding manually, bind the backend to the existing PostgreSQL service as we
 
 `xs-security.json` declares the `FinanceUser`, `FinanceApprover`, `Admin` and `Auditor` role templates and matching role collections. After deployment, open the subaccount's **Security → Role Collections** page, open each `KUOK Accrual ...` collection, and assign the appropriate users or identity-provider groups. Then verify user assignments under **Security → Users**. The backend grants API access only when a validated XSUAA token contains one of the application's scopes.
 
-The backend permits invoice and journal reads to all four roles. Finance Users can upload invoices, propose accruals, create journals and record evidence. Finance Approvers can validate recommendations, approve/post/reverse journals, and use the assistant. Administrators can perform all actions. Auditors can read application records and audit logs, but cannot perform mutations; audit logs are restricted to Auditors and Administrators.
+The backend permits invoice and journal reads to all four roles. Finance Users can upload invoices, propose accruals, create journals and record evidence. Finance Approvers can validate recommendations, approve journals, record reconciliation evidence, reverse journals, and use the assistant. Administrators can perform all actions. Auditors can read application records and audit logs, but cannot perform mutations; audit logs are restricted to Auditors and Administrators.
 
 ### Local authentication test
 
@@ -194,7 +206,7 @@ Use a valid record and request payload when testing operations that proceed beyo
 1. Review invoice lines and eligibility on the dashboard. Export the filtered table as CSV or open a line for its full details.
 2. Upload an Esker `.xlsx` workbook in the workflow's Acquire data step, validate it, and select eligible lines. A Finance confirmation is required for lines with an unconfirmed service period.
 3. Review the balanced expense debit / accrual liability credit journal and approve or return it for correction.
-4. Simulate SAP posting, then download the generated GL CSV.
+4. Post the approved journal to SAP S/4HANA from the SAP posting step. The returned SAP accounting document number is stored on the journal, and the GL CSV remains available for reconciliation.
 5. Record reconciliation evidence and actual values. Reversal is available in the next period only after evidence is verified.
 
 All journal and reconciliation state changes, as well as each AI prediction, are written to `audit_logs`.
@@ -205,11 +217,12 @@ All journal and reconciliation state changes, as well as each AI prediction, are
 - `POST /api/invoices/upload` (multipart form field `file`, `.xlsx`, maximum 5 MB)
 - `POST /api/accruals/validate`, `POST /api/accruals/propose` and `POST /api/accruals/predict`
 - `GET /api/term-contracts?period=YYYY-MM`, `POST /api/term-contracts/upload` and `POST /api/term-contracts/evaluate`
-- `PATCH /api/term-contracts/:id/review` and `POST /api/term-contracts/:id/post`
+- `PATCH /api/term-contracts/:id/review`
 - `GET /api/invoices/:id/prediction`
 - `POST /api/assistant/ask`
 - `POST /api/journals`, `GET /api/journals`, `PATCH /api/journals/:id/approve`
-- `POST /api/journals/:id/post`, `POST /api/journals/:id/evidence`, `POST /api/journals/:id/reverse`
+- `POST /api/journals/:id/post` posts an approved journal to SAP S/4HANA
+- `POST /api/journals/:id/evidence` and `POST /api/journals/:id/reverse`
 - `GET /api/audit-logs`
 - `GET /api/health`
 

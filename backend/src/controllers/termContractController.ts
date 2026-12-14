@@ -25,5 +25,5 @@ export const reviewTermContract = asyncHandler(async (req, res) => {
 });
 
 export const postTermContract = asyncHandler(async (req, res) => {
-  res.json(await postTermContractRecommendation(pathParam(req, "id")));
+  res.json(await postTermContractRecommendation(pathParam(req, "id"), req.body.documentReference));
 });

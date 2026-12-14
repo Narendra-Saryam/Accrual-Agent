@@ -1,6 +1,6 @@
 _schema-version: "3.3"
 ID: kuok-accrual-app
-version: 1.0.0
+version: 1.0.6
 description: KUOK Accrual with XSUAA authentication and authorization
 
 modules:
@@ -15,6 +15,7 @@ modules:
     properties:
       NODE_ENV: production
       SERVE_FRONTEND: "true"
+      SAP_S4_URL: https://devhec.kuokgroup.com.sg
     build-parameters:
       builder: custom
       commands:
@@ -24,6 +25,7 @@ modules:
       ignore:
         - .git/
         - "**/node_modules/"
+        - "**/~$*"
         - "mta_archives/"
         - "backend/.local-db/"
         - "backend/.env"

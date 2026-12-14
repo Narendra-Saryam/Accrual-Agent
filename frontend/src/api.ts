@@ -4,6 +4,7 @@ import type {
   Invoice,
   InvoiceImportResult,
   Journal,
+  JournalPostingResult,
   Prediction,
   TermContractResult,
   TermContractRecommendation,
@@ -67,9 +68,39 @@ async function requestText(path: string): Promise<string> {
   return response.text();
 }
 
+export type RawResponse = {
+  status: number;
+  ok: boolean;
+  contentType: string;
+  body: string;
+};
+
+async function requestRaw(path: string, init?: RequestInit): Promise<RawResponse> {
+  const response = await fetchApi(path, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...init?.headers },
+  });
+  return {
+    status: response.status,
+    ok: response.ok,
+    contentType: response.headers.get("content-type") ?? "",
+    body: await response.text(),
+  };
+}
+
 export const api = {
-  invoices: (period = "2026-11") =>
-    request<Invoice[]>(`/invoices?period=${encodeURIComponent(period)}`),
+  invoices: (
+    period = "2026-11",
+    filters: { companyCode?: string; currency?: string; accrualStatus?: string } = {},
+  ) => {
+    const params = new URLSearchParams({ period });
+    for (const [key, value] of Object.entries(filters)) {
+      if (value) params.set(key, value);
+    }
+    return request<Invoice[]>(`/invoices?${params.toString()}`);
+  },
+  readyAccrualInvoices: (period: string, companyCode: string, currency: string) =>
+    api.invoices(period, { companyCode, currency, accrualStatus: "Ready for Approval" }),
   uploadInvoiceWorkbook: async (file: File) => {
     const formData = new FormData();
     formData.append("file", file);
@@ -135,11 +166,32 @@ export const api = {
   journal: (id: string) => request<Journal>(`/journals/${encodeURIComponent(id)}`),
   approve: (id: string, decision: "approve" | "return", comment = "") =>
     request<Journal>(`/journals/${id}/approve`, { method: "PATCH", body: JSON.stringify({ decision, comment }) }),
-  post: (id: string) => request<Journal>(`/journals/${id}/post`, { method: "POST", body: JSON.stringify({}) }),
+  postJournalToSap: async (id: string): Promise<JournalPostingResult> => {
+    const response = await requestRaw(`/journals/${encodeURIComponent(id)}/post`, { method: "POST", body: JSON.stringify({}) });
+    if (!response.ok) {
+      let message = response.body;
+      try {
+        const parsed = JSON.parse(response.body) as { error?: string };
+        if (parsed?.error) message = parsed.error;
+      } catch {
+        // SAP errors may not be JSON; show the response body unchanged.
+      }
+      throw new Error(message || `SAP posting failed (${response.status}).`);
+    }
+    return JSON.parse(response.body) as JournalPostingResult;
+  },
   evidence: (id: string, body: { reference: string; actualAmount: number; verified: boolean }) =>
     request<Journal>(`/journals/${id}/evidence`, { method: "POST", body: JSON.stringify(body) }),
   reverse: (id: string) => request<Journal>(`/journals/${id}/reverse`, { method: "POST", body: JSON.stringify({}) }),
   audit: () => request<AuditLog[]>("/audit-logs"),
   wsdlSingle: () => requestText("/settings/wsdl/single"),
   wsdlBulk: () => requestText("/settings/wsdl/bulk"),
+  postSingleJournal: (xmlPayload: string) =>
+    requestRaw("/settings/post/single", { method: "POST", body: JSON.stringify({ xmlPayload }) }),
+  postBulkJournal: (xmlPayload: string) =>
+    requestRaw("/settings/post/bulk", { method: "POST", body: JSON.stringify({ xmlPayload }) }),
+  readJournalItems: (companyCode: string, fiscalYear: string, documentNumber: string) =>
+    requestRaw(`/settings/read/journal-items?${new URLSearchParams({ companyCode, fiscalYear, documentNumber })}`),
+  readGlItems: (documentNumber: string) =>
+    requestRaw(`/settings/read/gl-items?documentNumber=${encodeURIComponent(documentNumber)}`),
 };

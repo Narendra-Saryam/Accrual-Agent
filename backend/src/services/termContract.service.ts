@@ -1,4 +1,3 @@
-import { randomInt } from "node:crypto";
 import type { PoolClient } from "pg";
 import { pool } from "../db/pool";
 import { HttpError } from "../types";
@@ -341,7 +340,9 @@ export async function reviewTermContractRecommendation(
   return getTermContractRecommendation(id);
 }
 
-export async function postTermContractRecommendation(id: string) {
+export async function postTermContractRecommendation(id: string, documentReference?: string) {
+  const reference = documentReference?.trim();
+  if (!reference) throw new HttpError(400, "A SAP document reference is required to record a posting.");
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -351,9 +352,8 @@ export async function postTermContractRecommendation(id: string) {
     );
     if (!rows[0]) throw new HttpError(404, "Term contract recommendation not found.");
     if (rows[0].status !== "Approved") {
-      throw new HttpError(409, "Only Finance-approved recommendations can be simulated as posted.");
+      throw new HttpError(409, "Only Finance-approved recommendations can be posted.");
     }
-    const documentReference = `TC-${new Date().getUTCFullYear()}-${String(randomInt(100000, 999999))}`;
     if (rows[0].action_type === "Reversal") {
       if (!rows[0].related_accrual_id) throw new HttpError(409, "The reversal is not linked to an accrual.");
       const related = await client.query(
@@ -368,13 +368,13 @@ export async function postTermContractRecommendation(id: string) {
            posting_document_reference = $2, posted_by = 'Finance Approver',
            posted_at = now(), updated_at = now()
          WHERE id = $1`,
-        [id, documentReference],
+        [id, reference],
       );
       await client.query(
         `UPDATE term_contract_recommendations SET status = 'Reversed',
            reversal_document_reference = $2, reversed_at = now(), updated_at = now()
          WHERE id = $1`,
-        [rows[0].related_accrual_id, documentReference],
+        [rows[0].related_accrual_id, reference],
       );
     } else {
       await client.query(
@@ -382,13 +382,13 @@ export async function postTermContractRecommendation(id: string) {
            posting_document_reference = $2, posted_by = 'Finance Approver',
            posted_at = now(), updated_at = now()
          WHERE id = $1`,
-        [id, documentReference],
+        [id, reference],
       );
     }
     await writeAudit("Finance Approver", rows[0].action_type === "Reversal"
-      ? "Term contract accrual reversal simulated"
-      : "Term contract accrual posting simulated", "term_contract_recommendation", id, {
-      documentReference,
+      ? "Term contract accrual reversal recorded"
+      : "Term contract accrual posting recorded", "term_contract_recommendation", id, {
+      documentReference: reference,
       poNumber: rows[0].po_number,
       item: rows[0].item_number,
       period: rows[0].accounting_period,

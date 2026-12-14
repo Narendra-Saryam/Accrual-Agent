@@ -1,0 +1,13 @@
+export const defaultCostCenterMap: Record<string, string> = {
+  EA01: "EA01HOCORP",
+  EA11: "EA11CORPGG",
+  EA12: "EA12OFLLLL",
+  EA13: "EA13SALLEO",
+  EA15: "EA15OTCS00",
+  EA18: "EA18CORPGG",
+  EA22: "EA22CORPGG",
+  EA37: "EA37CORPGG",
+  EA38: "EA38EVCP00",
+  EA41: "EA41OFLLLL",
+  ZA01: "ZA010011",
+};

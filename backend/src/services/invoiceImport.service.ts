@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { pool } from "../db/pool";
 import { HttpError } from "../types";
+import { defaultCostCenterMap } from "../config/sapMapping";
 import { writeAudit } from "./auditService";
 
 const maxRows = 10_000;
@@ -49,7 +50,7 @@ type HeaderKey = keyof typeof headerAliases;
 type ImportedInvoice = {
   invoice_type: string;
   transaction_type: string;
-  vendor_number: string;
+  vendor_number: string | null;
   vendor_name: string;
   company_code: string;
   invoice_number: string;
@@ -253,10 +254,12 @@ function prepareRows(
 
     const normalizedStatus = normalizeStatus(rawStatus);
     const status = rawStatus ? normalizedStatus.status : "Needs confirmation";
+    const vendorNumber = text(get("vendorNumber"));
+    const costCenter = text(get("costCenter"));
     parsedRows.push({
       invoice_type: text(get("invoiceType")) || "Standard",
       transaction_type: text(get("transactionType")) || "Unknown",
-      vendor_number: text(get("vendorNumber")) || "UNKNOWN",
+      vendor_number: vendorNumber || null,
       vendor_name: vendorName,
       company_code: companyCode,
       invoice_number: invoiceNumber,
@@ -268,7 +271,7 @@ function prepareRows(
       tax_code: text(get("taxCode")),
       goods_receipt: text(get("goodsReceipt")) || null,
       wbs: text(get("wbs")) || null,
-      cost_center: text(get("costCenter")) || null,
+      cost_center: costCenter || defaultCostCenterMap[companyCode] || null,
       invoice_status: status,
       source_invoice_status: rawStatus,
       verification_date: dateOnly(get("verificationDate"), rowNumber, "verification date"),
@@ -289,37 +292,41 @@ function prepareRows(
     throw new HttpError(422, "No invoice rows were found below the worksheet header.");
   }
 
+  const invoiceIdentityKey = (invoice: Pick<ImportedInvoice, "company_code" | "vendor_number" | "invoice_number">) =>
+    `${invoice.company_code}\u0000${invoice.vendor_number}\u0000${invoice.invoice_number}`;
   const firstSourceOccurrence = new Set<string>();
   const reservedByInvoice = new Map<string, Set<number>>();
   parsedRows.forEach((invoice, index) => {
     const lineNumber = sourceLineNumbers[index];
     if (lineNumber === null) return;
-    const key = `${invoice.invoice_number}\u0000${lineNumber}`;
+    const invoiceKey = invoiceIdentityKey(invoice);
+    const key = `${invoiceKey}\u0000${lineNumber}`;
     if (firstSourceOccurrence.has(key)) return;
     firstSourceOccurrence.add(key);
-    const reserved = reservedByInvoice.get(invoice.invoice_number) ?? new Set<number>();
+    const reserved = reservedByInvoice.get(invoiceKey) ?? new Set<number>();
     reserved.add(lineNumber);
-    reservedByInvoice.set(invoice.invoice_number, reserved);
+    reservedByInvoice.set(invoiceKey, reserved);
   });
 
   const usedByInvoice = new Map<string, Set<number>>();
   const invoices = parsedRows.map((invoice, index) => {
-    const used = usedByInvoice.get(invoice.invoice_number) ?? new Set<number>();
+    const invoiceKey = invoiceIdentityKey(invoice);
+    const used = usedByInvoice.get(invoiceKey) ?? new Set<number>();
     const sourceLineNumber = sourceLineNumbers[index];
     const sourceKey = sourceLineNumber === null
       ? ""
-      : `${invoice.invoice_number}\u0000${sourceLineNumber}`;
+      : `${invoiceKey}\u0000${sourceLineNumber}`;
     let lineItemNumber: number;
     if (sourceLineNumber !== null && firstSourceOccurrence.has(sourceKey) && !used.has(sourceLineNumber)) {
       lineItemNumber = sourceLineNumber;
       firstSourceOccurrence.delete(sourceKey);
     } else {
-      const reserved = reservedByInvoice.get(invoice.invoice_number) ?? new Set<number>();
+      const reserved = reservedByInvoice.get(invoiceKey) ?? new Set<number>();
       lineItemNumber = 1;
       while (reserved.has(lineItemNumber) || used.has(lineItemNumber)) lineItemNumber += 1;
     }
     used.add(lineItemNumber);
-    usedByInvoice.set(invoice.invoice_number, used);
+    usedByInvoice.set(invoiceKey, used);
     return { ...invoice, line_item_number: lineItemNumber };
   });
 
@@ -360,12 +367,13 @@ async function insertBatch(client: PoolClient, batch: ImportedInvoice[]): Promis
     });
     return `(${placeholders.join(", ")})`;
   });
-  const updateColumns = columns.filter((column) => !["invoice_number", "line_item_number"].includes(column));
+  const identityColumns = ["company_code", "vendor_number", "invoice_number", "line_item_number"];
+  const updateColumns = columns.filter((column) => !identityColumns.includes(column));
   const updateClause = updateColumns.map((column) => `${column} = EXCLUDED.${column}`).join(", ");
   const result = await client.query(
     `INSERT INTO esker_invoices (${columns.join(", ")})
      VALUES ${rows.join(", ")}
-     ON CONFLICT (invoice_number, line_item_number) DO UPDATE SET ${updateClause}
+     ON CONFLICT (company_code, vendor_number, invoice_number, line_item_number) DO UPDATE SET ${updateClause}
      WHERE esker_invoices.invoice_status <> 'Already posted'
        AND NOT EXISTS (
          SELECT 1 FROM journal_lines jl WHERE jl.invoice_id = esker_invoices.id

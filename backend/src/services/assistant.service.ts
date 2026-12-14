@@ -6,7 +6,7 @@ import { listJournals } from "./journalService";
 
 type AssistantInput = { question?: unknown; invoiceId?: unknown };
 type InvoiceRecord = Awaited<ReturnType<typeof listInvoices>>[number];
-type RuleLine = Awaited<ReturnType<typeof validateAccrual>>["lines"][number];
+type RuleLine = Awaited<ReturnType<typeof validateAccrual>>["invoices"][number]["lines"][number];
 
 const defaultPeriod = "2026-11";
 const months = new Map([
@@ -122,7 +122,9 @@ export async function askAssistant(input: AssistantInput): Promise<{ answer: str
   const ruleResults = new Map<string, RuleLine>();
   for (const scope of scopes.values()) {
     const validation = await validateAccrual({ period, ...scope });
-    for (const line of validation.lines) ruleResults.set(line.id, line);
+    for (const line of validation.invoices.flatMap((invoice) => invoice.lines)) {
+      ruleResults.set(line.id, line);
+    }
   }
 
   const selection = selectRelevantInvoices(invoices, question, invoiceId);
@@ -140,7 +142,7 @@ export async function askAssistant(input: AssistantInput): Promise<{ answer: str
     : latestJournal.status === "Draft"
       ? `Journal ${journalLabel} is in Draft and awaiting Finance approval.`
       : latestJournal.status === "Approved"
-        ? `Journal ${journalLabel} is approved and ready for simulated SAP posting.`
+        ? `Journal ${journalLabel} is approved and ready for GL export. No SAP posting is performed by this application.`
         : latestJournal.status === "Posted"
           ? `Journal ${journalLabel} is posted as SAP document ${latestJournal.document_number}.`
           : `Latest journal ${journalLabel} has status ${latestJournal.status}.`;

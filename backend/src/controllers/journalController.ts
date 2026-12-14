@@ -4,10 +4,11 @@ import {
   createJournal,
   getJournal,
   listJournals,
-  postJournal,
   reverseJournal,
 } from "../services/journalService";
-import { asyncHandler, pathParam } from "../types";
+import { postJournalToSap } from "../services/sapJournalPosting.service";
+import { sendSapError } from "../services/sapService";
+import { asyncHandler, HttpError, pathParam } from "../types";
 
 export const journals = asyncHandler(async (_req, res) => {
   res.json(await listJournals());
@@ -26,8 +27,19 @@ export const approve = asyncHandler(async (req, res) => {
 });
 
 export const post = asyncHandler(async (req, res) => {
-  res.json(await postJournal(pathParam(req, "id"), req.body.user));
+  try {
+    res.json(await postJournalToSap(pathParam(req, "id"), req.body?.user));
+  } catch (error) {
+    if (error instanceof HttpError) {
+      res.status(error.status).json({ error: error.message });
+      return;
+    }
+    sendSapError(res, error);
+  }
 });
+
+// Kept as an alias so older clients and bookmarked links continue to post the journal.
+export const postToSap = post;
 
 export const evidence = asyncHandler(async (req, res) => {
   res.json(await addEvidence(pathParam(req, "id"), req.body));

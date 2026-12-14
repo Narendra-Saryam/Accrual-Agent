@@ -20,8 +20,8 @@ Functional Specifications Document
 
 | Version | Date | Author | Description of Changes |
 | --- | --- | --- | --- |
-| V0.1 | 20/10/2026 | Shruti Dutta | Initial draft based on the AI Accrual Prediction Agent presentation and prototype demonstration to KUOK on 9/10/2026 and Use Case 3 of the Work Order dated 22/09/2026. |
-| V0.2 | 08/12/2026 | Usha Rani | Updated using KUOK current-process documents, customer sample files, the 26 Nov 2026 demo manual and the current CASPER prototype. Added five business scenarios, source-specific rules, accounting mappings and outstanding clarifications. |
+| V0.1 | 20/10/2026 | Shruti Dutta | Initial draft based on the AI Accrual Prediction Agent presentation and prototype review with KUOK on 9/10/2026 and Use Case 3 of the Work Order dated 22/09/2026. |
+| V0.2 | 08/12/2026 | Usha Rani | Updated using KUOK current-process documents, customer sample files, the 26 Nov 2026 walkthrough manual and the current CASPER prototype. Added five business scenarios, source-specific rules, accounting mappings and outstanding clarifications. |
 
 
 ## Scope
@@ -38,7 +38,7 @@ This Functional Specifications document covers the KUOK Group AI Accrual Predict
 
 - (5) season parking advance-payment allocation and monthly recognition.
 
-The specification is based on KUOK’s current-process description and supporting sample files, the CASPER Accruals Management prototype. It defines source data, candidate identification, amount determination, accounting treatment, Finance review, SAP posting, reversal / reclassification, reconciliation and audit requirements. The demo manual contains illustrative Esker data and assumes no live SAP or Esker connection. Items marked [TBC] remain subject to KUOK confirmation.
+The specification is based on KUOK’s current-process description and supporting sample files, the CASPER Accruals Management prototype. It defines source data, candidate identification, amount determination, accounting treatment, Finance review, SAP posting, reversal / reclassification, reconciliation and audit requirements. The reference manual contains illustrative Esker data and assumes no live SAP or Esker connection. Items marked [TBC] remain subject to KUOK confirmation.
 
 ## Purpose
 
@@ -65,7 +65,7 @@ The purpose of this document is to translate KUOK’s current accrual and relate
 
 KUOK Finance currently performs several distinct period-end processes. These include identifying Esker invoices received in one month but approved or posted in the next; identifying PO term contracts with no current-month GRN and obtaining monthly contract values from Anacle; estimating utility accruals using SAP GL line items, prior posted KR invoices and Esker approval workflow values; accruing retention sums on residential PO invoices with WBS; and allocating season parking receipts between current-period income and advance season parking. The processes rely on SAP reports, Esker, Anacle, Weilong summaries and Excel upload / working files.
 
-The CASPER Finance Workspace prototype groups the processes into Esker Invoice Accruals, PO Term Contract Accruals, Non-PO Utility Accruals, Retention Sum Accruals and Season Parking. The solution shall apply the scenario-specific rules in this document rather than treating all records as one generic invoice-accrual rule.
+The CASPER Finance Workspace prototype groups the processes into Esker Invoice Accruals, Term Contract Accruals, Non-PO Utility Accruals, Retention Sum Accruals and Season Parking. The solution shall apply the scenario-specific rules in this document rather than treating all records as one generic invoice-accrual rule.
 
 
 ## Current Process
@@ -133,7 +133,7 @@ Identify > Predict » Recommend Explain » Review Post > Reverse » Recon
 
 ## Functional Specifications
 
-The following functional specifications are derived from KUOK’s documented current processes, customer- provided sample files, the CASPER prototype and the 26 November 2026 demo manual. The five scenarios have distinct eligibility, amount, accounting and subsequent-event rules. The illustrative Esker demo data is not treated as production master data.
+The following functional specifications are derived from KUOK’s documented current processes, customer- provided sample files, the CASPER prototype and the 26 November 2026 walkthrough manual. The five scenarios have distinct eligibility, amount, accounting and subsequent-event rules. The illustrative Esker sample data is not treated as production master data.
 
 FS IDs are used to provide traceability between the business process and the functional specification.
 
@@ -227,7 +227,7 @@ FS IDs are used to provide traceability between the business process and the fun
 |   | FS-46 Where the posting fails, the failure shall be displayed against the candidate and routed to Finance for review. |
 | FS-47 | The GL upload output shall support the customer’s ZFIU6010 template structure, including company code, document / posting dates, fiscal year / period, document type, currency, reference, header text, GL account, amount, cost centre, profit centre, WBS / order where applicable, assignment and line-item text. The final field mapping and interface method shall be validated with KUOK. |
 | FS-48 | The agent shall validate that each proposed journal balances (total debit equals total credit), required template fields are populated, posting period is open, and the GL / cost object combination is valid before upload / posting. |
-| FS-49 | The agent shall support SAP document type SA where confirmed by the sample customer postings, and shall not hard-code the illustrative demo company code CA01 or sample document numbers as production configuration. |
+| FS-49 | The agent shall support SAP document type SA where confirmed by the sample customer postings, and shall not hard-code the illustrative sample company code CA01 or sample document numbers as production configuration. |
 
 ## Module 7 – Reversal Management
 
@@ -302,10 +302,10 @@ The following scenario rules reflect the customer-provided current-process descr
 | Eligibility and decision | Check which invoices are not yet approved / posted. If received in September but approved / posted in October, accrue in September and reverse in October. Exclude invoices already posted in SAP and duplicates. |
 | Amount and accounting | Use the invoice amount / approved amount available in Esker, with expense GL and accrual GL mapping confirmed by KUOK. Prepare the GL upload data for ZFIU6010. Specific Esker GL mappings are [TBC]. |
 | Subsequent event | When the invoice is posted in SAP via Esker, reverse the related accrual using FB08 or the approved mass reversal process. Retain the link between invoice and accrual document. |
-| Prototype / demo alignment | The 26 Nov demo manual illustrates 8 Esker invoices for company code CA01 / November 2026, with 5 initially recommended (SGD 85,000), 2 excluded (SGD 33,000) and 1 requiring review (SGD 4,500). Finance confirmation adds the DHL item, resulting in 6 invoices / SGD 89,500 for the illustrative journal. These values and document numbers are demo-only, not production configuration. |
+| Prototype / reference alignment | The 26 Nov walkthrough manual illustrates 8 Esker invoices for company code CA01 / November 2026, with 5 initially recommended (SGD 85,000), 2 excluded (SGD 33,000) and 1 requiring review (SGD 4,500). Finance confirmation adds the DHL item, resulting in 6 invoices / SGD 89,500 for the illustrative journal. These values and document numbers are reference-only, not production configuration. |
 
 
-## Scenario 2 – PO Term Contract Accruals (Anacle)
+## Scenario 2 – Term Contract Accruals (Anacle)
 
 | Specification Area | Functional Requirement |
 | --- | --- |
@@ -314,7 +314,7 @@ The following scenario rules reflect the customer-provided current-process descr
 | Eligibility and decision | Identify relevant service categories such as cleaning, maintenance and security. Check whether a GRN exists for the current month. If no GRN exists, propose an accrual for the service month. If GRN exists, do not create a duplicate accrual and assess the related accrual for next-period reversal. |
 | Amount and accounting | Use Anacle monthly amount breakdown where monthly / annual values vary. Where contract value is level across the full contract period, calculate PO contract amount divided by contract months. Customer sample rates: Jun–Dec 2025 SGD 55,468 per month; Jan–Dec 2026 SGD 58,114 per month; Jan–Dec 2027 SGD 60,760 per month. Accrual common GL shown in customer process: 31100000 – Accrual Purchases. |
 | Subsequent event / exception | A service-month GRN may be posted in a later month while awaiting a credit note. Match the later GRN to the original service month and reverse the corresponding accrual in the next period in accordance with Finance-approved timing. Amount breakdown is held in Anacle, not SAP. |
-| Prototype / demo alignment | CASPER prototype includes a sample term-contract row for PO 5810005038 / 10 and a monthly amount of SGD 58,114, with a separate cleaning-contract row where GRN is already posted. Treat these as illustrative process records pending live source validation. |
+| Prototype / reference alignment | CASPER prototype includes a sample term-contract row for PO 5810005038 / 10 and a monthly amount of SGD 58,114, with a separate cleaning-contract row where GRN is already posted. Treat these as illustrative process records pending live source validation. |
 
 
 ## Scenario 3 – Non-PO Utility Accruals
@@ -326,7 +326,7 @@ The following scenario rules reflect the customer-provided current-process descr
 | Eligibility and amount hierarchy | Use the previous month / last posted SAP invoice (KR) as the baseline estimate. If the current invoice is not posted in SAP but is in Esker approval workflow, use the Esker approval amount. If it is not yet in Esker workflow, use the previous-month posted invoice amount as the fallback. Finance review is required where service period or amount evidence is ambiguous. |
 | GL mapping | Water: expense GL 63200100; Electricity: 63200110; NEWater: 63200120. Common accrual GL: 31104100. Cost centre allocation percentage is incomplete in the customer process file and remains [TBC]. |
 | Posting and reversal | Post the accrual dated the last day of the closing month (Dr relevant expense GL / Cr 31104100) using the GL upload template / ZFIU6010. The customer process states that if the prior-month AP invoice is posted, reverse the accrual; if it is not posted, do not reverse. Reverse using FB08; F.81 is also listed for mass reversal. Exact invoice-to-accrual matching and period trigger require KUOK confirmation [TBC]. |
-| Prototype / sample alignment | Customer sample workbooks contain historical postings for company codes EA11 and EA22, including KR invoice rows, SA accrual rows and AB reversal rows. Use the actual source company code and period from each record; do not assume CA01 from the Esker demo. |
+| Prototype / sample alignment | Customer sample workbooks contain historical postings for company codes EA11 and EA22, including KR invoice rows, SA accrual rows and AB reversal rows. Use the actual source company code and period from each record; do not assume CA01 from the Esker sample. |
 
 
 ## Scenario 4 – Retention Sum Accruals (Residential PO / WBS)
@@ -357,7 +357,7 @@ The following scenario rules reflect the customer-provided current-process descr
 
 | Control Area | Requirement |
 | --- | --- |
-| Posting transaction | Customer current process identifies ZFIU6010 as the GL upload transaction. The prototype also shows SAP posting / GL CSV output as a simulated step; the production posting interface and automation boundary remain to be confirmed. |
+| Posting transaction | Invoice Accruals posts approved journals to SAP S/4HANA through the configured SOAP journal-entry service and stores the returned accounting document number. The GL CSV export remains available for reconciliation. The exact ZFIU6010 mapping and broader automation boundary remain to be confirmed with KUOK. |
 | Reversal transactions | FB08 is identified for individual reversal and F.81 for reverse accrual / mass reversal. The exact use by scenario, document type and timing must be agreed with KUOK. |
 | Journal structure | The posting file includes document header and line- item fields such as company code, document date, posting date, fiscal year / period, document type, currency, reference, header text, GL, amount, cost centre, profit centre, WBS / order, assignment and line-item text. |
 | Validation | Validate required fields, source-to-SAP duplicate references, open posting period, GL and cost object validity, budget availability, debit / credit balance and posting response. Store SAP document number and error details. |
