@@ -221,7 +221,12 @@ export async function listInvoices(filters: Record<string, string>) {
         ELSE 'Eligible for the selected accrual period.'
       END AS eligibility_reason,
       EXISTS (SELECT 1 FROM journal_lines jl JOIN journals j ON j.id = jl.journal_id
-              WHERE jl.invoice_id = i.id AND j.status IN ('Draft', 'Approved', 'Posted')) AS allocated
+              WHERE jl.invoice_id = i.id AND j.status IN ('Draft', 'Approved', 'Posted')) AS allocated,
+      EXISTS (SELECT 1 FROM journal_lines jl JOIN journals j ON j.id = jl.journal_id
+              WHERE jl.invoice_id = i.id AND j.status = 'Posted') AS posted,
+      (SELECT j.document_number FROM journal_lines jl JOIN journals j ON j.id = jl.journal_id
+       WHERE jl.invoice_id = i.id AND j.status = 'Posted' AND j.document_number IS NOT NULL
+       ORDER BY j.posted_at DESC NULLS LAST LIMIT 1) AS posted_document_number
      FROM esker_invoices i ${where}
      ORDER BY invoice_date DESC, invoice_number, line_item_number`,
     [...values, filters.period ?? "2026-11"],
@@ -245,7 +250,12 @@ export async function getInvoice(id: string) {
         WHEN i.amount <= 0 THEN COALESCE(NULLIF(i.confirmation_note, ''), 'Credit or zero-value lines are excluded from accrual proposals.')
         WHEN i.invoice_status = 'Needs confirmation' THEN COALESCE(NULLIF(i.confirmation_note, ''), 'Confirm the service period with Finance before allocating this line.')
         ELSE 'Eligible for the selected accrual period.'
-      END AS eligibility_reason
+      END AS eligibility_reason,
+      EXISTS (SELECT 1 FROM journal_lines jl JOIN journals j ON j.id = jl.journal_id
+              WHERE jl.invoice_id = i.id AND j.status = 'Posted') AS posted,
+      (SELECT j.document_number FROM journal_lines jl JOIN journals j ON j.id = jl.journal_id
+       WHERE jl.invoice_id = i.id AND j.status = 'Posted' AND j.document_number IS NOT NULL
+       ORDER BY j.posted_at DESC NULLS LAST LIMIT 1) AS posted_document_number
      FROM esker_invoices i WHERE id = $1`,
     [id],
   );

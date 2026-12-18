@@ -72,6 +72,60 @@ CREATE TABLE IF NOT EXISTS journals (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- FR-51 / FR-55 B2: deferred reversal at event time (AP invoice detection).
+ALTER TABLE journals ADD COLUMN IF NOT EXISTS posting_date DATE;
+ALTER TABLE journals ADD COLUMN IF NOT EXISTS reversal_date DATE;
+ALTER TABLE journals ADD COLUMN IF NOT EXISTS reversal_reason TEXT DEFAULT '02';
+ALTER TABLE journals ADD COLUMN IF NOT EXISTS intended_reversal_period VARCHAR(7);
+ALTER TABLE journals ADD COLUMN IF NOT EXISTS reversal_period VARCHAR(7);
+ALTER TABLE journals ADD COLUMN IF NOT EXISTS reversal_status TEXT DEFAULT 'Scheduled';
+ALTER TABLE journals ADD COLUMN IF NOT EXISTS reversal_document_number TEXT;
+ALTER TABLE journals ADD COLUMN IF NOT EXISTS reversed_at TIMESTAMPTZ;
+ALTER TABLE journals ADD COLUMN IF NOT EXISTS reversed_by TEXT;
+ALTER TABLE journals ADD COLUMN IF NOT EXISTS reversal_error TEXT;
+ALTER TABLE journals ADD COLUMN IF NOT EXISTS ap_invoice_document_number TEXT;
+ALTER TABLE journals ADD COLUMN IF NOT EXISTS ap_invoice_posted_at TIMESTAMPTZ;
+ALTER TABLE journals ADD COLUMN IF NOT EXISTS ap_invoice_company_code TEXT;
+ALTER TABLE journals ADD COLUMN IF NOT EXISTS ap_invoice_fiscal_year TEXT;
+ALTER TABLE journals ADD COLUMN IF NOT EXISTS last_sap_poll_at TIMESTAMPTZ;
+ALTER TABLE journals ADD COLUMN IF NOT EXISTS sap_poll_attempt_count INTEGER DEFAULT 0;
+ALTER TABLE journals ADD COLUMN IF NOT EXISTS sap_poll_error TEXT;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conname = 'journals_reversal_status_check'
+      AND conrelid = 'journals'::regclass
+  ) THEN
+    ALTER TABLE journals
+      ADD CONSTRAINT journals_reversal_status_check
+      CHECK (reversal_status IN ('Scheduled', 'Ready to Reverse', 'Reversed', 'Exception', 'Cancelled'));
+  END IF;
+END
+$$;
+
+CREATE INDEX IF NOT EXISTS idx_journals_reversal_status ON journals (reversal_status, intended_reversal_period);
+CREATE INDEX IF NOT EXISTS idx_journals_ap_invoice ON journals (ap_invoice_document_number);
+
+-- Backfill reversal scheduling for journals created before FR-51.
+UPDATE journals
+SET posting_date = (date_trunc('month', (period || '-01')::date) + interval '1 month - 1 day')::date
+WHERE posting_date IS NULL AND period ~ '^\d{4}-\d{2}$';
+UPDATE journals
+SET reversal_date = (date_trunc('month', posting_date) + interval '1 month')::date
+WHERE reversal_date IS NULL AND posting_date IS NOT NULL;
+UPDATE journals
+SET intended_reversal_period = to_char(reversal_date, 'YYYY-MM')
+WHERE intended_reversal_period IS NULL AND reversal_date IS NOT NULL;
+UPDATE journals
+SET reversal_period = intended_reversal_period
+WHERE reversal_period IS NULL AND intended_reversal_period IS NOT NULL;
+UPDATE journals
+SET reversal_status = 'Reversed'
+WHERE status = 'Reversed' AND reversal_status = 'Scheduled' AND reversal_document_number IS NULL;
+
 CREATE TABLE IF NOT EXISTS journal_lines (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   journal_id UUID NOT NULL REFERENCES journals(id) ON DELETE CASCADE,

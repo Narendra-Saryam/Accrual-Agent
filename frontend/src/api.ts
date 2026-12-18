@@ -1,11 +1,15 @@
 import type {
   AuditLog,
+  DueReversal,
   EditableInvoiceFields,
   Invoice,
   InvoiceImportResult,
   Journal,
   JournalPostingResult,
+  LinkedDocumentsResponse,
   Prediction,
+  ReversalExecutionResult,
+  ReversalPollResult,
   TermContractResult,
   TermContractRecommendation,
   ValidationResult,
@@ -157,13 +161,42 @@ export const api = {
     request<Prediction[]>("/accruals/predict", { method: "POST", body: JSON.stringify(body) }),
   invoicePrediction: (id: string) => request<Prediction | null>(`/invoices/${id}/prediction`),
   askAssistant: (body: { question: string; invoiceId?: string }) =>
-    request<{ answer: string }>("/assistant/ask", { method: "POST", body: JSON.stringify(body) }),
+    request<{ answer: string; sources?: string[]; sapDataFetched?: boolean }>("/assistant/ask", { method: "POST", body: JSON.stringify(body) }),
   propose: (body: { period: string; companyCode: string; currency: string; lineIds: string[]; confirmedLineIds: string[]; lowConfidenceConfirmed: boolean }) =>
     request<{ total: number }>("/accruals/propose", { method: "POST", body: JSON.stringify(body) }),
   createJournal: (body: { period: string; companyCode: string; currency: string; lineIds: string[]; confirmedLineIds: string[]; lowConfidenceConfirmed: boolean }) =>
     request<Journal>("/journals", { method: "POST", body: JSON.stringify(body) }),
   journals: () => request<Journal[]>("/journals"),
   journal: (id: string) => request<Journal>(`/journals/${encodeURIComponent(id)}`),
+  linkedDocuments: (id: string) =>
+    request<LinkedDocumentsResponse>(`/journals/${encodeURIComponent(id)}/linked-documents`),
+  updateReversal: (id: string, body: { reversal_date: string; reversal_reason: string }) =>
+    request<Journal>(`/journals/${encodeURIComponent(id)}/reversal`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  dueReversals: (period?: string) => {
+    const suffix = period ? `?period=${encodeURIComponent(period)}` : "";
+    return request<DueReversal[]>(`/reversals/due${suffix}`);
+  },
+  pollReversals: () => request<ReversalPollResult>("/reversals/poll-now", { method: "POST", body: JSON.stringify({}) }),
+  executeReversal: (journalId: string) =>
+    request<ReversalExecutionResult>(`/reversals/${encodeURIComponent(journalId)}/execute`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  exportZfiu6010: async (id: string): Promise<Blob> => {
+    // Same-origin request: the Application Router validates the XSUAA session
+    // and forwards the bearer token in the Authorization header to the backend.
+    const response = await fetchApi(`/journals/${encodeURIComponent(id)}/export-zfiu6010`, {
+      headers: { Accept: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(body?.error ?? `Request failed (${response.status}).`);
+    }
+    return response.blob();
+  },
   approve: (id: string, decision: "approve" | "return", comment = "") =>
     request<Journal>(`/journals/${id}/approve`, { method: "PATCH", body: JSON.stringify({ decision, comment }) }),
   postJournalToSap: async (id: string): Promise<JournalPostingResult> => {
@@ -192,6 +225,10 @@ export const api = {
     requestRaw("/settings/post/bulk", { method: "POST", body: JSON.stringify({ xmlPayload }) }),
   readJournalItems: (companyCode: string, fiscalYear: string, documentNumber: string) =>
     requestRaw(`/settings/read/journal-items?${new URLSearchParams({ companyCode, fiscalYear, documentNumber })}`),
-  readGlItems: (documentNumber: string) =>
-    requestRaw(`/settings/read/gl-items?documentNumber=${encodeURIComponent(documentNumber)}`),
+  readGlItems: (documentNumber: string, companyCode = "", fiscalYear = "") => {
+    const params = new URLSearchParams({ documentNumber });
+    if (companyCode) params.set("companyCode", companyCode);
+    if (fiscalYear) params.set("fiscalYear", fiscalYear);
+    return requestRaw(`/settings/read/gl-items?${params.toString()}`);
+  },
 };

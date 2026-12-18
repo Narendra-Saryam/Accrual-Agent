@@ -28,6 +28,8 @@ export type Invoice = {
   eligibility_status: string;
   eligibility_reason: string;
   allocated?: boolean;
+  posted?: boolean;
+  posted_document_number?: string | null;
 };
 
 export type EditableInvoiceFields = Partial<Pick<Invoice,
@@ -71,6 +73,18 @@ export type JournalLine = {
   lineItemNumber: number;
 };
 
+export type ReversalStatus = "Scheduled" | "Ready to Reverse" | "Reversed" | "Exception" | "Cancelled";
+
+export type LinkedDocuments = {
+  invoiceNumber: string | null;
+  accrualDocument: string | null;
+  apInvoiceDocument: string | null;
+  reversalDocument: string | null;
+  reversalDate: string | null;
+  reversalReason: string;
+  reversalStatus: ReversalStatus | string;
+};
+
 export type Journal = {
   id: string;
   company_code: string;
@@ -84,10 +98,84 @@ export type Journal = {
   actual_amount: number | null;
   evidence_verified: boolean;
   reversal_period: string | null;
+  posting_date?: string | null;
+  reversal_date?: string | null;
+  reversal_reason?: string | null;
+  intended_reversal_period?: string | null;
+  reversal_status?: ReversalStatus | string | null;
+  reversal_document_number?: string | null;
+  reversed_by?: string | null;
+  reversal_error?: string | null;
+  ap_invoice_document_number?: string | null;
+  ap_invoice_posted_at?: string | null;
+  ap_invoice_company_code?: string | null;
+  ap_invoice_fiscal_year?: string | null;
+  last_sap_poll_at?: string | null;
+  sap_poll_attempt_count?: number | null;
+  sap_poll_error?: string | null;
+  invoice_number?: string | null;
+  vendor_name?: string | null;
+  linkedDocuments?: LinkedDocuments;
+  approved_at?: string | null;
+  posted_at?: string | null;
+  reversed_at?: string | null;
   created_at: string;
   lines?: JournalLine[];
   line_count?: number;
   variance?: number | null;
+};
+
+export type DueReversal = {
+  journalId: string;
+  invoiceNumber: string | null;
+  companyCode: string;
+  vendorName: string | null;
+  sapDocumentNumber: string | null;
+  apInvoiceDocumentNumber: string | null;
+  reversalDocumentNumber: string | null;
+  intendedReversalPeriod: string | null;
+  reversalStatus: ReversalStatus | string;
+  reversalReason: string;
+  apInvoicePostedAt: string | null;
+  daysSincePosting: number | null;
+  canReverseNow: boolean;
+  blockReason: string | null;
+  currency: string;
+  totalAmount: number;
+  postingDate: string | null;
+  reversalDate: string | null;
+  reversalError: string | null;
+};
+
+export type LinkedDocumentsResponse = LinkedDocuments & {
+  journalId: string;
+  companyCode: string;
+  intendedReversalPeriod: string | null;
+  reversalPeriod: string | null;
+  reversalError: string | null;
+  apInvoicePostedAt: string | null;
+  apInvoiceCompanyCode: string;
+  apInvoiceFiscalYear: string;
+  postingDate: string | null;
+  sapDocumentNumber: string | null;
+  apInvoiceItems: Record<string, unknown>[];
+  apInvoiceItemsError: string | null;
+  reversalItems: Record<string, unknown>[];
+  reversalItemsError: string | null;
+  linkedDocuments: LinkedDocuments;
+};
+
+export type ReversalExecutionResult =
+  | { success: true; reversalDocumentNumber: string; sapMessage: string }
+  | { success: false; errors: string[] };
+
+export type ReversalPollResult = {
+  checked: number;
+  detected: number;
+  stillScheduled: number;
+  errors: number;
+  reversed: number;
+  reversalFailed: number;
 };
 
 export type JournalPostingResult = {
@@ -97,14 +185,24 @@ export type JournalPostingResult = {
   journal?: Journal;
 };
 
+export type ReadableAuditDetail = {
+  label: string;
+  value: string;
+  type: "text" | "amount" | "badge" | "success" | "error";
+};
+
 export type AuditLog = {
   id: string;
-  user_name: string;
+  timestamp: string;
+  user: string;
   action: string;
-  record_type: string;
-  record_id: string;
-  details: Record<string, unknown>;
-  created_at: string;
+  actionLabel: string;
+  record: string;
+  recordId: string;
+  stage: "created" | "approved" | "posted" | "ap_detected" | "reversed" | "reversal_error" | "completed" | "ai" | "other";
+  details: Record<string, unknown> | null;
+  readableDetails: ReadableAuditDetail[];
+  rawResponse?: string;
 };
 
 export type ValidationLine = {

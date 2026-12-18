@@ -1,5 +1,11 @@
 import type { PoolClient } from "pg";
 import { pool } from "../db/pool";
+import {
+  normalizeAuditEntry,
+  sortAuditEntriesNewestFirst,
+  type AuditEntryRow,
+  type NormalizedAuditEntry,
+} from "./auditNormalizer";
 
 export async function writeAudit(
   user: string,
@@ -17,9 +23,9 @@ export async function writeAudit(
   );
 }
 
-export async function listAuditLogs() {
+export async function listAuditLogs(): Promise<NormalizedAuditEntry[]> {
   const { rows } = await pool.query(
     "SELECT id, user_name, action, record_type, record_id, details, created_at FROM audit_logs ORDER BY created_at DESC LIMIT 200",
   );
-  return rows;
+  return sortAuditEntriesNewestFirst((rows as AuditEntryRow[]).map((row) => normalizeAuditEntry(row)));
 }

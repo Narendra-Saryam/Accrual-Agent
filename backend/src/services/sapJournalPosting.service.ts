@@ -36,6 +36,11 @@ type JournalForPosting = {
   total_amount: number;
   status: string;
   document_number: string | null;
+  posting_date?: string | null;
+  reversal_date?: string | null;
+  reversal_reason?: string | null;
+  intended_reversal_period?: string | null;
+  reversal_status?: string | null;
   lines?: JournalLine[];
 };
 
@@ -54,13 +59,19 @@ function sapFailureMessage(responseXml: string): string {
 
 async function markJournalPosted(
   client: PoolClient,
-  journalId: string,
+  journal: JournalForPosting,
   documentNumber: string,
   sapResponseXml: string,
   user?: string,
 ): Promise<void> {
+  const journalId = journal.id;
   const { rowCount } = await client.query(
-    `UPDATE journals SET status = 'Posted', document_number = $2, posted_at = now()
+    `UPDATE journals
+     SET status = 'Posted',
+         document_number = $2,
+         posted_at = now(),
+         reversal_status = 'Scheduled',
+         reversal_period = COALESCE(intended_reversal_period, reversal_period)
      WHERE id = $1 AND status = 'Approved'`,
     [journalId, documentNumber],
   );
@@ -72,6 +83,13 @@ async function markJournalPosted(
   );
   await writeAudit(userFrom(user), "Journal posted to SAP", "journal", journalId, {
     documentNumber,
+    originalAccrualDocument: documentNumber,
+    invoiceNumber: journal.lines?.[0]?.invoiceNumber ?? null,
+    companyCode: journal.company_code,
+    reversalDate: journal.reversal_date ?? null,
+    reversalReason: journal.reversal_reason ?? null,
+    apInvoiceDocument: null,
+    reversalDocument: null,
     sapMessage: extractSapNote(sapResponseXml) ?? "SAP journal posted.",
     sapResponse: sapResponseXml.slice(0, 4000),
   }, client);
@@ -95,7 +113,10 @@ export async function postJournalToSap(id: string, user?: string): Promise<SapPo
   const shape = resolveMessageShape();
   // Post into the journal's accrual period (e.g. 2026-11), not today: SAP only
   // opens the posting periods finance has released.
-  const xmlPayload = generateSoapXml(id, invoiceLines, shape, { period: journal.period });
+  const xmlPayload = generateSoapXml(id, invoiceLines, shape, {
+    period: journal.period,
+    reversalReason: journal.reversal_reason ?? undefined,
+  });
   // The .../journalentrycreaterequestconfi/... endpoint is the working one: its
   // WSDL declares JournalEntryBulkCreateRequest as the input message, while the
   // .../journalentrybulkcreationreques/... endpoint returns a generic SOAP fault.
@@ -120,7 +141,7 @@ export async function postJournalToSap(id: string, user?: string): Promise<SapPo
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await markJournalPosted(client, id, documentNumber, responseXml, user);
+    await markJournalPosted(client, journal, documentNumber, responseXml, user);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");

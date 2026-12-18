@@ -1,12 +1,34 @@
 import { HttpError } from "../types";
 import { AiCoreError, chatCompletion } from "./aicore.service";
 import { validateAccrual } from "./accrualService";
+import { writeAudit } from "./auditService";
 import { listInvoices } from "./invoiceService";
 import { listJournals } from "./journalService";
+import { errorMessage, fetchOData, journalItemsODataPath } from "./sapService";
 
 type AssistantInput = { question?: unknown; invoiceId?: unknown };
 type InvoiceRecord = Awaited<ReturnType<typeof listInvoices>>[number];
+type JournalRecord = Awaited<ReturnType<typeof listJournals>>[number];
 type RuleLine = Awaited<ReturnType<typeof validateAccrual>>["invoices"][number]["lines"][number];
+
+type SapDataResult = {
+  intent: boolean;
+  attempted: boolean;
+  fetched: boolean;
+  records: Record<string, unknown>[];
+  sources: string[];
+  documentNumber?: string;
+  error?: string;
+};
+
+type AssistantReply = {
+  answer: string;
+  sources?: string[];
+  sapDataFetched?: boolean;
+};
+
+const systemMessage = "You are the KUOK Accrual Assistant. Answer using ONLY the data in the SAP DATA block when it is present. If a document number was not found, say so clearly. ALWAYS format tabular data as a GitHub-flavored Markdown table with a header row. Use bullet points for single-value answers.\n\nWithin the SAP DATA block, use the database summary for accrual counts and totals, and live_sap_records for SAP accounting documents. eligibility_status, eligibility_reason, eligible and awaiting_confirmation are authoritative. Never approve, allocate, or post invoices. If SAP_DATA_UNAVAILABLE is present, tell the user that live SAP data could not be retrieved right now.";
+const maxSapRows = 20;
 
 const defaultPeriod = "2026-11";
 const months = new Map([
@@ -101,7 +123,78 @@ function amountsByCurrency(items: InvoiceRecord[]): Record<string, number> {
   }, {});
 }
 
-export async function askAssistant(input: AssistantInput): Promise<{ answer: string }> {
+function parseODataRows(raw: string): unknown[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return [];
+    const payload = parsed as { d?: unknown; value?: unknown };
+    let value: unknown = payload.value ?? payload.d;
+    if (payload.d && typeof payload.d === "object" && "results" in payload.d) {
+      value = (payload.d as { results?: unknown }).results;
+    }
+    if (value === undefined) value = parsed;
+    if (Array.isArray(value)) return value;
+    return value && typeof value === "object" ? [value] : [];
+  } catch {
+    return [];
+  }
+}
+
+function curateSapRow(row: unknown): Record<string, unknown> {
+  if (!row || typeof row !== "object") return { value: row };
+  const curated: Record<string, unknown> = {};
+  let fields = 0;
+  for (const [key, value] of Object.entries(row as Record<string, unknown>)) {
+    if (fields >= 24) break;
+    if (key === "__metadata") continue;
+    if (value === null || ["string", "number", "boolean"].includes(typeof value)) {
+      curated[key] = value;
+      fields += 1;
+    }
+  }
+  return curated;
+}
+
+function documentNumberFromQuestion(question: string): string | undefined {
+  return /\b(\d{10})\b/.exec(question)?.[1];
+}
+
+async function loadSapData(question: string, journals: JournalRecord[]): Promise<SapDataResult> {
+  const documentNumber = documentNumberFromQuestion(question);
+  const wantsSap = /\bsap\b/i.test(question) || /\bdocument\b/i.test(question) || Boolean(documentNumber);
+  if (!wantsSap || !documentNumber) {
+    return { intent: wantsSap, attempted: false, fetched: false, records: [], sources: [] };
+  }
+
+  const journal = journals.find((item) => item.document_number === documentNumber);
+  const companyCodes = [...new Set(journals.map((item) => item.company_code))];
+  const companyCode = journal?.company_code ?? companyCodes.find((code) => question.toUpperCase().includes(code.toUpperCase()));
+  const fiscalYear = journal?.period.slice(0, 4) ?? /\b(20\d{2})\b/.exec(question)?.[1];
+
+  try {
+    const raw = await fetchOData(journalItemsODataPath, documentNumber, companyCode, fiscalYear);
+    const records = parseODataRows(raw).slice(0, maxSapRows).map(curateSapRow);
+    await writeAudit("Accrual Assistant", "Assistant fetched SAP data", "assistant_query", documentNumber, {
+      documentNumber,
+      companyCode: companyCode ?? null,
+      fiscalYear: fiscalYear ?? null,
+      recordCount: records.length,
+    }).catch(() => undefined);
+    return { intent: true, attempted: true, fetched: true, records, sources: [documentNumber], documentNumber };
+  } catch (error) {
+    const message = errorMessage(error);
+    await writeAudit("Accrual Assistant", "Assistant fetched SAP data", "assistant_query", documentNumber, {
+      documentNumber,
+      companyCode: companyCode ?? null,
+      fiscalYear: fiscalYear ?? null,
+      recordCount: 0,
+      error: message,
+    }).catch(() => undefined);
+    return { intent: true, attempted: true, fetched: false, records: [], sources: [], documentNumber, error: message };
+  }
+}
+
+export async function askAssistant(input: AssistantInput): Promise<AssistantReply> {
   if (typeof input.question !== "string" || !input.question.trim() || input.question.length > 1000) {
     throw new HttpError(400, "Question is required and must be 1,000 characters or fewer.");
   }
@@ -142,7 +235,7 @@ export async function askAssistant(input: AssistantInput): Promise<{ answer: str
     : latestJournal.status === "Draft"
       ? `Journal ${journalLabel} is in Draft and awaiting Finance approval.`
       : latestJournal.status === "Approved"
-        ? `Journal ${journalLabel} is approved and ready for GL export. No SAP posting is performed by this application.`
+        ? `Journal ${journalLabel} is approved and ready for SAP posting.`
         : latestJournal.status === "Posted"
           ? `Journal ${journalLabel} is posted as SAP document ${latestJournal.document_number}.`
           : `Latest journal ${journalLabel} has status ${latestJournal.status}.`;
@@ -206,18 +299,35 @@ export async function askAssistant(input: AssistantInput): Promise<{ answer: str
     }),
   };
 
+  const sapData = await loadSapData(question, journals);
+
+  if (sapData.intent && sapData.attempted && sapData.fetched && sapData.records.length === 0) {
+    return { answer: "I could not find any SAP records matching your query.", sources: sapData.sources, sapDataFetched: false };
+  }
+
+  const contextBlock = [
+    `SAP DATA\n${JSON.stringify({
+      ...databaseContext,
+      live_sap_document: sapData.documentNumber ?? null,
+      live_sap_records: sapData.records,
+      live_sap_row_limit: maxSapRows,
+    }, null, 2)}`,
+    sapData.error ? `SAP_DATA_UNAVAILABLE: ${sapData.error}` : "",
+  ].filter(Boolean).join("\n\n");
+
   try {
     const answer = await chatCompletion([
-      {
-        role: "system",
-        content: "You are the KUOK Accrual assistant. Answer using only the supplied database context. The summary block contains exact counts and amounts computed from the database for the stated period; use it for questions about how many invoices, totals, pending approvals, confirmation needs, and allocation. The workflow block contains journal state for the current close; use it for questions about the current state, approvals, postings, or document numbers. The records array lists matching or sample invoice lines; use exact invoice numbers and line numbers. eligibility_status, eligibility_reason, eligible, and awaiting_confirmation come from the authoritative accrual rule engine; never override them. If records_are_sample or records_truncated is true, say that only a subset of lines is shown. If the context does not answer the question, say so. Do not approve, allocate, or post invoices. Keep answers concise and concrete.",
-      },
+      { role: "system", content: systemMessage },
       {
         role: "user",
-        content: `Database context:\n${JSON.stringify(databaseContext)}\n\nQuestion:\n${question}`,
+        content: `${contextBlock}\n\nQuestion:\n${question}`,
       },
     ]);
-    return { answer };
+    return {
+      answer,
+      ...(sapData.sources.length ? { sources: sapData.sources } : {}),
+      sapDataFetched: sapData.fetched && sapData.records.length > 0,
+    };
   } catch (error) {
     if (error instanceof AiCoreError) {
       throw new HttpError(503, `Accrual assistant is unavailable: ${error.message}`);

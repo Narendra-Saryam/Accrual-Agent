@@ -10,6 +10,8 @@
     "test:invoice-import": "tsx --test src/services/invoiceImport.service.test.ts",
     "test:sap-mapper": "tsx --test src/services/SapSoapMapper.test.ts",
     "test:sap-response": "tsx --test src/services/sapResponse.test.ts",
+    "test:zfiu6010": "tsx --test src/services/Zfiu6010Generator.test.ts",
+    "test:audit": "tsx --test src/services/auditNormalizer.test.ts",
     "test:term-contract": "tsx --test src/services/termContractRules.test.ts src/services/termContractImport.service.test.ts",
     "start": "node dist/server.js"
   },
@@ -23,7 +25,8 @@
     "exceljs": "^4.4.0",
     "express": "^4.21.2",
     "multer": "^2.5.0",
-    "pg": "^8.13.1"
+    "pg": "^8.13.1",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.0",

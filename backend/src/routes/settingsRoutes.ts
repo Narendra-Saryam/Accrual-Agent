@@ -3,10 +3,9 @@ import {
   bulkJournalPostPath,
   bulkJournalSoapAction,
   bulkJournalWsdlPath,
+  fetchGlItems,
   fetchJournalItems,
-  fetchOData,
   fetchWsdl,
-  glItemsODataPath,
   postSoap,
   sendSapError,
   singleJournalPostPath,
@@ -80,12 +79,14 @@ router.get("/read/journal-items", async (req, res) => {
 
 router.get("/read/gl-items", async (req, res) => {
   const documentNumber = typeof req.query.documentNumber === "string" ? req.query.documentNumber.trim() : "";
+  const companyCode = typeof req.query.companyCode === "string" ? req.query.companyCode.trim() : "";
+  const fiscalYear = typeof req.query.fiscalYear === "string" ? req.query.fiscalYear.trim() : "";
   if (!documentNumber) {
     res.status(400).json({ error: "documentNumber is required." });
     return;
   }
   try {
-    const json = await fetchOData(glItemsODataPath, documentNumber);
+    const json = await fetchGlItems(documentNumber, companyCode || undefined, fiscalYear || undefined);
     res.type("application/json").send(json);
   } catch (error) {
     sendSapError(res, error);

@@ -1,11 +1,17 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import Draggable from "react-draggable";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { Link, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { api } from "./api";
+import { buildODataView, type ODataCard } from "./odata";
 import type {
   AuditLog,
+  DueReversal,
   EditableInvoiceFields,
   Invoice,
   Journal,
+  LinkedDocumentsResponse,
   Prediction,
   TermContractRecommendation,
   TermContractResult,
@@ -18,6 +24,46 @@ const date = (value?: string | null) =>
   value ? new Date(`${value.slice(0, 10)}T00:00:00`).toLocaleDateString("en-SG", { day: "2-digit", month: "short", year: "numeric" }) : "—";
 const periodDefault = "2026-11";
 const invoiceMonthRangeKey = "accrualAgent.invoiceMonthRange";
+
+const REVERSAL_REASON_OPTIONS = [
+  { value: "01", label: "01 — Reversal in current period" },
+  { value: "02", label: "02 — Reversal in closed / next period (recommended for accruals)" },
+  { value: "03", label: "03 — Negative posting in current period" },
+  { value: "04", label: "04 — Negative posting in closed period" },
+  { value: "05", label: "05 — Accrual / deferral posting" },
+];
+const REVERSAL_REASON_SHORT_LABELS: Record<string, string> = {
+  "01": "Reversal in current period",
+  "02": "Reversal in next period",
+  "03": "Negative posting in current period",
+  "04": "Negative posting in closed period",
+  "05": "Accrual / deferral posting",
+};
+const reversalReasonShortLabel = (code?: string | null) =>
+  `${code || "02"} — ${REVERSAL_REASON_SHORT_LABELS[code || "02"] ?? "Reversal in next period"}`;
+const reversalReasonFullLabel = (code?: string | null) =>
+  REVERSAL_REASON_OPTIONS.find((option) => option.value === (code || "02"))?.label
+  ?? REVERSAL_REASON_OPTIONS[1].label;
+const formatReversalPeriod = (period?: string | null) => {
+  const match = /^(\d{4})-(\d{2})/.exec(period ?? "");
+  if (!match) return "—";
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (month < 1 || month > 12) return period ?? "—";
+  const name = new Intl.DateTimeFormat("en", { month: "short", timeZone: "UTC" }).format(new Date(Date.UTC(year, month - 1, 1)));
+  return `${name} ${year}`;
+};
+const lastDayOfPeriod = (period?: string | null) => {
+  if (!period) return null;
+  const match = /^(\d{4})-(\d{2})/.exec(period);
+  if (!match) return null;
+  const last = new Date(Date.UTC(Number(match[1]), Number(match[2]), 0));
+  return `${last.getUTCFullYear()}-${String(last.getUTCMonth() + 1).padStart(2, "0")}-${String(last.getUTCDate()).padStart(2, "0")}`;
+};
+const currentPeriodValue = () => new Date().toISOString().slice(0, 7);
+const todayIsoDate = () => new Date().toISOString().slice(0, 10);
+const reversalStatusClass = (status?: string | null) =>
+  (status || "Scheduled").toLowerCase().replace(/[^a-z0-9]+/g, "-");
 
 function getValidationLines(validation?: ValidationResult | null) {
   return validation?.invoices.flatMap((invoice) => invoice.lines) ?? [];
@@ -34,6 +80,13 @@ function useInvoiceMonthRangePublisher() {
 
 const lastUploadKey = "accrualAgent.lastUploadAt";
 const sidebarCollapsedKey = "accrualAgent.sidebarCollapsed";
+type AssistantChatMessage = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  sapDataFetched?: boolean;
+  sources?: string[];
+};
 type LastUploadPublisher = () => void;
 const LastUploadContext = createContext<LastUploadPublisher | null>(null);
 
@@ -96,9 +149,11 @@ function Icon({ name }: { name: string }) {
     info: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 16v-4 M12 8h.01",
     logout: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9",
     trash: "M3 6h18 M8 6V4h8v2 M19 6l-1 14H6L5 6 M10 11v5 M14 11v5",
+    reset: "M3 12a9 9 0 1 0 3-6.7 M3 4v5h5",
     edit: "M12 20h9 M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z",
     collapse: "M3 6h12 M3 12h12 M3 18h12 M21 8l-4 4 4 4",
     expand: "M3 6h12 M3 12h12 M3 18h12 M17 8l4 4-4 4",
+    lock: "M6 11h12v10H6z M8 11V7a4 4 0 0 1 8 0v4",
   };
   return <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name] ?? paths.grid} /></svg>;
 }
@@ -216,24 +271,49 @@ function Shell({ children }: { children: React.ReactNode }) {
     else localStorage.removeItem(invoiceMonthRangeKey);
   }, []);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [chatMessages, setChatMessages] = useState<AssistantChatMessage[]>([]);
   const [chatQuestion, setChatQuestion] = useState("");
-  const [chatAnswer, setChatAnswer] = useState("");
   const [chatError, setChatError] = useState("");
   const [chatBusy, setChatBusy] = useState(false);
+  const [fabPosition, setFabPosition] = useState({ x: 0, y: 0 });
+  const assistantFabRef = useRef<HTMLButtonElement>(null);
+  const chatBodyRef = useRef<HTMLDivElement>(null);
+  const chatInputRef = useRef<HTMLTextAreaElement>(null);
+  const fabDragStartRef = useRef({ x: 0, y: 0 });
+  const fabStopHandledRef = useRef(false);
   const suggestedQuestions = [
     "How many invoices are pending approval?",
     "What is the current workflow state?",
+    "Show SAP document 0100000008",
     "Which lines need Finance confirmation?",
-    "Show invoices for J.O.L. Environmental",
   ];
-  const ask = async (event: React.FormEvent) => {
-    event.preventDefault();
+  useEffect(() => {
+    const input = chatInputRef.current;
+    if (!input) return;
+    input.style.height = "auto";
+    input.style.height = `${Math.min(input.scrollHeight, 112)}px`;
+  }, [chatQuestion]);
+  useEffect(() => {
+    const body = chatBodyRef.current;
+    if (body) body.scrollTop = body.scrollHeight;
+  }, [chatMessages, chatBusy, chatError]);
+  const ask = async (event?: React.FormEvent) => {
+    event?.preventDefault();
+    const question = chatQuestion.trim();
+    if (!question || chatBusy) return;
     setChatError("");
-    setChatAnswer("");
     setChatBusy(true);
+    setChatQuestion("");
+    setChatMessages((current) => [...current, { id: `user-${Date.now()}`, role: "user", content: question }]);
     try {
-      const result = await api.askAssistant({ question: chatQuestion });
-      setChatAnswer(result.answer);
+      const result = await api.askAssistant({ question });
+      setChatMessages((current) => [...current, {
+        id: `assistant-${Date.now()}-${current.length}`,
+        role: "assistant",
+        content: result.answer,
+        sapDataFetched: result.sapDataFetched,
+        sources: result.sources,
+      }]);
     } catch (error) {
       setChatError(error instanceof Error ? error.message : "The assistant request failed.");
     } finally {
@@ -241,24 +321,66 @@ function Shell({ children }: { children: React.ReactNode }) {
     }
   };
   const clearChat = () => {
+    setChatMessages([]);
     setChatQuestion("");
-    setChatAnswer("");
     setChatError("");
   };
+  const resetAssistantPosition = () => {
+    setFabPosition({ x: 0, y: 0 });
+  };
   return <InvoiceMonthRangeContext.Provider value={publishInvoiceMonthRange}><LastUploadContext.Provider value={publishLastUpload}><div className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}><Topbar lastUploadAt={lastUploadAt} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} /><Sidebar collapsed={sidebarCollapsed} /><main className="main-area">{children}</main>
-    <button className="assistant-fab" onClick={() => setAssistantOpen((open) => !open)} aria-label="Open assistant"><span>✦</span></button>
+    <div className="assistant-fab-layer">
+      <Draggable
+        nodeRef={assistantFabRef}
+        bounds="parent"
+        position={fabPosition}
+        onStart={() => {
+          fabDragStartRef.current = fabPosition;
+          fabStopHandledRef.current = false;
+        }}
+        onDrag={(_event, data) => { setFabPosition({ x: data.x, y: data.y }); }}
+        onStop={(_event, data) => {
+          const moved = Math.abs(data.x - fabDragStartRef.current.x) > 4 || Math.abs(data.y - fabDragStartRef.current.y) > 4;
+          fabStopHandledRef.current = true;
+          setFabPosition({ x: 0, y: 0 });
+          if (!moved) setAssistantOpen((open) => !open);
+        }}
+      >
+        <button ref={assistantFabRef} className="assistant-fab" onClick={() => { if (fabStopHandledRef.current) { fabStopHandledRef.current = false; return; } setAssistantOpen((open) => !open); }} aria-label={assistantOpen ? "Close assistant" : "Open assistant"} title="Accrual Assistant"><span>✦</span></button>
+      </Draggable>
+    </div>
     {assistantOpen && <section className="assistant-chat" role="dialog" aria-modal="false" aria-labelledby="assistant-title">
-      <header className="assistant-chat-header"><div><span className="assistant-spark">✦</span><div><b id="assistant-title">Accrual assistant</b><small>Answers from invoice data</small></div></div><div className="assistant-chat-actions"><button className="icon-button" onClick={clearChat} aria-label="Clear chat" title="Clear chat" disabled={chatBusy || (!chatQuestion && !chatAnswer && !chatError)}><Icon name="trash" /></button><button className="icon-button" onClick={() => setAssistantOpen(false)} aria-label="Close assistant"><Icon name="close" /></button></div></header>
-      <div className="assistant-chat-body">
-        <p className="assistant-welcome">Ask about invoices, approvals, journals, or the current workflow state.</p>
-        {suggestedQuestions.map((question) => <button key={question} className="suggested-question" onClick={() => setChatQuestion(question)}>{question}</button>)}
-        {chatBusy && <p className="assistant-status">Checking invoice data…</p>}
+      <header className="assistant-chat-header">
+        <div><span className="assistant-spark">✦</span><div><b id="assistant-title">Accrual Assistant</b><small>Live accrual and SAP document answers</small></div></div>
+        <div className="assistant-chat-actions">
+          <button className="icon-button" onClick={resetAssistantPosition} aria-label="Reset assistant position" title="Reset position"><Icon name="reset" /></button>
+          <button className="icon-button" onClick={clearChat} aria-label="Clear chat" title="Clear chat" disabled={chatBusy || (!chatMessages.length && !chatQuestion && !chatError)}><Icon name="trash" /></button>
+          <button className="icon-button" onClick={() => setAssistantOpen(false)} aria-label="Close assistant" title="Close assistant"><Icon name="close" /></button>
+        </div>
+      </header>
+      <div className="assistant-chat-body" ref={chatBodyRef}>
+        {chatMessages.length === 0 && <div className="assistant-empty">
+          <p className="assistant-welcome">Ask about accruals, SAP documents, or invoice status.</p>
+          <div className="assistant-suggestions">{suggestedQuestions.map((question) => <button key={question} className="suggested-question" onClick={() => { setChatQuestion(question); chatInputRef.current?.focus(); }}>{question}</button>)}</div>
+        </div>}
+        {chatMessages.map((message) => message.role === "user"
+          ? <div key={message.id} className="assistant-message assistant-message-user"><div className="assistant-bubble assistant-bubble-user">{message.content}</div></div>
+          : <div key={message.id} className="assistant-message assistant-message-assistant">
+            <span className="assistant-avatar" aria-hidden="true">✦</span>
+            <div className="assistant-bubble assistant-bubble-assistant">
+              <div className="assistant-markdown">
+                <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ table: ({ node, ...props }) => { void node; return <div className="assistant-table-wrap"><table {...props} /></div>; } }}>{message.content}</ReactMarkdown>
+              </div>
+              {message.sapDataFetched && <span className="assistant-live-badge">Based on live SAP data</span>}
+              {message.sources?.length ? <small className="assistant-sources">Source: {message.sources.join(", ")}</small> : null}
+            </div>
+          </div>)}
+        {chatBusy && <div className="assistant-message assistant-message-assistant"><span className="assistant-avatar" aria-hidden="true">✦</span><div className="assistant-typing" role="status"><span className="assistant-typing-dots"><i /><i /><i /></span>Assistant is checking SAP…</div></div>}
         {chatError && <p className="assistant-error" role="alert">{chatError}</p>}
-        {chatAnswer && <p className="assistant-answer">{chatAnswer}</p>}
       </div>
       <form className="assistant-input-row" onSubmit={ask}>
-        <input aria-label="Ask about invoices" value={chatQuestion} onChange={(event) => setChatQuestion(event.target.value)} placeholder="Ask about invoices, approvals or journal state…" maxLength={1000} />
-        <button className="button button-primary" disabled={chatBusy || !chatQuestion.trim()} type="submit">{chatBusy ? "…" : "Ask"}</button>
+        <textarea ref={chatInputRef} rows={1} aria-label="Ask the Accrual Assistant" value={chatQuestion} onChange={(event) => setChatQuestion(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void ask(); } }} placeholder="Ask about accruals, SAP documents, or invoice status…" maxLength={1000} disabled={chatBusy} />
+        <button className="button button-primary" disabled={chatBusy || !chatQuestion.trim()} type="submit">{chatBusy ? "Checking…" : "Send"}</button>
       </form>
     </section>}
   </div></LastUploadContext.Provider></InvoiceMonthRangeContext.Provider>;
@@ -637,6 +759,7 @@ function Dashboard() {
   const pageStart = filtered.length ? pageStartIndex + 1 : 0;
   const pageEnd = Math.min(pageStartIndex + pageSize, filtered.length);
   const invoiceKey = (invoice: Invoice) => `${invoice.company_code}:${invoice.invoice_number}`;
+  const isInvoicePosted = (invoice: Invoice) => invoice.posted === true || invoice.invoice_status === "Already posted";
   const pending = new Set(scopedInvoices.filter((i) => i.eligibility_status === "Pending approval" && !i.allocated).map(invoiceKey)).size;
   const awaiting = new Set(scopedInvoices.filter((i) => i.eligibility_status === "Needs confirmation").map(invoiceKey)).size;
   const excluded = new Set(scopedInvoices.filter((i) => ["Already posted", "Future period"].includes(i.eligibility_status)).map(invoiceKey)).size;
@@ -652,7 +775,7 @@ function Dashboard() {
   const vendors = [...new Set(scopedInvoices.map((invoice) => invoice.vendor_name))].sort();
   const pendingCount = scopedInvoices.filter((invoice) => invoice.eligibility_status === "Pending approval").length;
   const needsReviewCount = scopedInvoices.filter((invoice) => ["Needs confirmation", "Future period"].includes(invoice.eligibility_status)).length;
-  return <div className="page-content">
+  return <div className="page-content dashboard-page">
     <PageTitle eyebrow="WORKSPACE" title="Dashboard" description="Overview of imported invoice accruals and current processing status." actions={<Link className="button button-primary" to="/esker-invoices"><Icon name="receipt" /> Invoice Accruals</Link>} />
     {error && <ErrorBanner message={error} onClose={() => setError("")} />}
     {importMessage && <div className="success-banner" role="status">✓ {importMessage}</div>}
@@ -676,13 +799,12 @@ function Dashboard() {
           <select aria-label="Accrual period" value={period} onChange={(e) => setPeriod(e.target.value)}><option value="2026-11">Nov 2026</option><option value="2026-12">Dec 2026</option></select>
         </div>
       </div>
-      <div className="table-wrap"><table className="invoice-table full-invoice-table"><thead><tr><th>INVOICE TYPE</th><th>TRANSACTION TYPE</th><th>VENDOR NUMBER</th><th>VENDOR NAME</th><th>COMPANY CODE</th><th>INVOICE NUMBER</th><th>INVOICE DATE</th><th>CURRENCY</th><th>AMOUNT</th><th>GL ACCOUNT</th><th>GL ACCOUNT DESCRIPTION</th><th>TAX CODE</th><th>GOODS RECEIPT</th><th>WBS</th><th>COST CENTER</th><th>LINE ITEM</th><th>SOURCE STATUS</th><th>INVOICE STATUS</th><th>CURRENT STATUS</th><th>STATUS REASON</th><th>VERIFICATION DATE</th><th>ERP INTEGRATION DATE</th><th>SUBMITTED AT</th><th>SERVICE PERIOD START</th><th>SERVICE PERIOD END</th><th>CONFIRMATION NOTE</th><th>ALLOCATED</th><th>ACTIONS</th></tr></thead>
-        <tbody>{loading ? <tr><td className="empty-row" colSpan={28}>Loading invoice data…</td></tr> : filtered.length === 0 ? <tr><td className="empty-row" colSpan={28}>No invoice lines match these filters.</td></tr> : pageInvoices.map((invoice) => <tr key={invoice.id} onClick={() => setSelected(invoice)} className="click-row">
-          <td>{invoice.invoice_type || "—"}</td><td>{invoice.transaction_type || "—"}</td><td>{invoice.vendor_number || "—"}</td><td>{invoice.vendor_name || "—"}</td><td><span className="company-pill">{invoice.company_code}</span></td><td><b className="invoice-number">{invoice.invoice_number}</b></td><td>{date(invoice.invoice_date)}</td><td>{invoice.currency}</td><td className="amount-cell">{money(invoice.amount, invoice.currency)}</td><td>{invoice.gl_account || "—"}</td><td>{invoice.gl_account_description || "—"}</td><td>{invoice.tax_code || "—"}</td><td>{invoice.goods_receipt || "—"}</td><td>{invoice.wbs || "—"}</td><td>{invoice.cost_center || "—"}</td><td className="line-number">{String(invoice.line_item_number).padStart(2, "0")}</td><td>{invoice.source_invoice_status || "—"}</td><td><StatusPill status={invoice.invoice_status} /></td><td><StatusPill status={invoice.eligibility_status} /></td><td className="confirmation-note-cell" title={invoice.eligibility_reason}>{invoice.eligibility_reason || "—"}</td><td>{date(invoice.verification_date)}</td><td>{date(invoice.erp_integration_date)}</td><td>{invoice.submitted_at ? new Date(invoice.submitted_at).toLocaleString("en-SG") : "—"}</td><td>{date(invoice.service_period_start)}</td><td>{date(invoice.service_period_end)}</td><td className="confirmation-note-cell" title={invoice.confirmation_note ?? ""}>{invoice.confirmation_note || "—"}</td><td><StatusPill status={invoice.allocated ? "Allocated" : "Not allocated"} /></td><td><div className="invoice-row-actions"><button type="button" className="button button-outline button-compact" onClick={(event) => { event.stopPropagation(); setSelected(invoice); }}>View</button><button type="button" className="button button-outline button-compact" disabled={invoice.invoice_status === "Already posted" || invoice.allocated} onClick={(event) => { event.stopPropagation(); setEditing(invoice); }}><Icon name="edit" />Edit</button></div></td>
+      <div className="table-wrap"><table className="invoice-table full-invoice-table"><thead><tr><th>INVOICE TYPE</th><th>TRANSACTION TYPE</th><th>VENDOR NUMBER</th><th>VENDOR NAME</th><th>COMPANY CODE</th><th>INVOICE NUMBER</th><th>INVOICE DATE</th><th>CURRENCY</th><th>AMOUNT</th><th>GL ACCOUNT</th><th>GL ACCOUNT DESCRIPTION</th><th>TAX CODE</th><th>GOODS RECEIPT</th><th>WBS</th><th>COST CENTER</th><th>LINE ITEM</th><th>SOURCE STATUS</th><th>APP POST STATUS</th><th>VERIFICATION DATE</th><th>ERP INTEGRATION DATE</th><th>SUBMITTED AT</th><th>SERVICE PERIOD START</th><th>SERVICE PERIOD END</th><th>CONFIRMATION NOTE</th><th>ALLOCATED</th><th>ACTIONS</th></tr></thead>
+        <tbody>{loading ? <tr><td className="empty-row" colSpan={26}>Loading invoice data…</td></tr> : filtered.length === 0 ? <tr><td className="empty-row" colSpan={26}>No invoice lines match these filters.</td></tr> : pageInvoices.map((invoice) => <tr key={invoice.id} onClick={() => setSelected(invoice)} className="click-row">
+          <td>{invoice.invoice_type || "—"}</td><td>{invoice.transaction_type || "—"}</td><td>{invoice.vendor_number || "—"}</td><td>{invoice.vendor_name || "—"}</td><td><span className="company-pill">{invoice.company_code}</span></td><td><b className="invoice-number">{invoice.invoice_number}</b></td><td>{date(invoice.invoice_date)}</td><td>{invoice.currency}</td><td className="amount-cell">{money(invoice.amount, invoice.currency)}</td><td>{invoice.gl_account || "—"}</td><td>{invoice.gl_account_description || "—"}</td><td>{invoice.tax_code || "—"}</td><td>{invoice.goods_receipt || "—"}</td><td>{invoice.wbs || "—"}</td><td>{invoice.cost_center || "—"}</td><td className="line-number">{String(invoice.line_item_number).padStart(2, "0")}</td><td>{invoice.source_invoice_status || "—"}</td><td><StatusPill status={isInvoicePosted(invoice) ? "Posted" : "Pending"} />{isInvoicePosted(invoice) && invoice.posted_document_number && <small className="posted-document-number">{invoice.posted_document_number}</small>}</td><td>{date(invoice.verification_date)}</td><td>{date(invoice.erp_integration_date)}</td><td>{invoice.submitted_at ? new Date(invoice.submitted_at).toLocaleString("en-SG") : "—"}</td><td>{date(invoice.service_period_start)}</td><td>{date(invoice.service_period_end)}</td><td className="confirmation-note-cell" title={invoice.confirmation_note ?? ""}>{invoice.confirmation_note || "—"}</td><td><StatusPill status={invoice.allocated ? "Allocated" : "Not allocated"} /></td><td><div className="invoice-row-actions"><button type="button" className="button button-outline button-compact" onClick={(event) => { event.stopPropagation(); setSelected(invoice); }}>View</button><button type="button" className="button button-outline button-compact" disabled={invoice.invoice_status === "Already posted" || invoice.allocated} onClick={(event) => { event.stopPropagation(); setEditing(invoice); }}><Icon name="edit" />Edit</button></div></td>
         </tr>)}</tbody></table></div>
       <div className="table-footer"><span>Showing <b>{pageStart}–{pageEnd}</b> of <b>{filtered.length}</b> invoice lines</span><div className="table-pagination"><label>Rows <select aria-label="Rows per page" value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }}><option value={10}>10</option><option value={25}>25</option><option value={50}>50</option></select></label><button aria-label="First page" disabled={currentPage === 1} onClick={() => setPage(1)}>«</button><button aria-label="Previous page" disabled={currentPage === 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>‹</button><span aria-live="polite">{currentPage} / {pageCount}</span><button aria-label="Next page" disabled={currentPage === pageCount} onClick={() => setPage((value) => Math.min(pageCount, value + 1))}>›</button><button aria-label="Last page" disabled={currentPage === pageCount} onClick={() => setPage(pageCount)}>»</button></div><span>Accrual period: <b>{period === "2026-11" ? "Nov 2026" : "Dec 2026"}</b></span></div>
     </section>
-    <div className="info-strip"><span className="info-icon">i</span><span><b>Accrual policy</b> — Only verified invoice lines for the selected period can be proposed. Lines needing service-period confirmation require Finance approval before allocation.</span><Link to="/workflow">View processing workflow <span>→</span></Link></div>
     {selected && <InvoiceDialog invoice={selected} onClose={() => setSelected(null)} onEdit={() => { setEditing(selected); setSelected(null); }} />}
     {editing && <InvoiceEditDialog invoice={editing} onClose={() => setEditing(null)} onSaved={handleInvoiceSaved} />}
   </div>;
@@ -839,6 +961,95 @@ function KpiCard({ label, value, meta, color, icon, valueClass = "", onClick }: 
   const content = <><div className="kpi-top"><span>{label}</span><span className={`kpi-icon ${color}`}><Icon name={icon} /></span></div><div className={`kpi-value ${valueClass}`}>{value}</div><div className="kpi-meta"><span className={`kpi-marker ${color}`} />{meta}</div></>;
   if (!onClick) return <div className="kpi-card">{content}</div>;
   return <button type="button" className="kpi-card kpi-card-action" onClick={onClick}>{content}</button>;
+}
+
+function ReversalStatusBadge({ status }: { status?: string | null }) {
+  const value = status || "Scheduled";
+  return <span className={`reversal-status-badge reversal-status-${reversalStatusClass(value)}`}>
+    {value === "Reversed" && <span aria-hidden="true">✓</span>}{value}
+  </span>;
+}
+
+function ReversalConfigSection({ journal, onUpdated }: { journal: Journal; onUpdated: (journal: Journal) => void }) {
+  const locked = ["Approved", "Posted", "Reversed"].includes(journal.status);
+  const postingDate = journal.posting_date ?? lastDayOfPeriod(journal.period) ?? "";
+  const [reversalDate, setReversalDate] = useState(journal.reversal_date ?? "");
+  const [reversalReason, setReversalReason] = useState(journal.reversal_reason ?? "02");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    setReversalDate(journal.reversal_date ?? "");
+    setReversalReason(journal.reversal_reason ?? "02");
+  }, [journal.id, journal.reversal_date, journal.reversal_reason]);
+
+  const persist = async (nextDate: string, nextReason: string) => {
+    setError("");
+    setSaving(true);
+    try {
+      const updated = await api.updateReversal(journal.id, { reversal_date: nextDate, reversal_reason: nextReason });
+      onUpdated(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Reversal configuration could not be saved.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const changeDate = (value: string) => {
+    setReversalDate(value);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
+    if (postingDate && value <= postingDate) {
+      setError("Reversal date must be after the posting date.");
+      return;
+    }
+    void persist(value, reversalReason);
+  };
+  const changeReason = (value: string) => {
+    setReversalReason(value);
+    if (reversalDate) void persist(reversalDate, value);
+  };
+  const reversalPeriod = reversalDate ? reversalDate.slice(0, 7) : (journal.intended_reversal_period ?? "");
+  const closedPeriod = Boolean(reversalDate)
+    && (reversalDate < todayIsoDate() || reversalDate.slice(0, 7) < currentPeriodValue());
+  const lockTitle = locked ? "Locked after approval" : undefined;
+
+  return <section className="reversal-config-section">
+    <div className="reversal-config-heading">
+      <div>
+        <h3>Reversal Configuration {locked && <span className="lock-hint" title="Locked after approval" aria-label="Locked after approval"><Icon name="lock" /></span>}</h3>
+        <p>Choose when and why SAP should reverse this accrual after the matching AP invoice is detected.</p>
+      </div>
+    </div>
+    <div className="reversal-config-grid">
+      <label className="reversal-field" title={lockTitle}>
+        <span>Posting Date</span>
+        <input type="date" value={postingDate} readOnly disabled />
+      </label>
+      <label className="reversal-field" title={lockTitle}>
+        <span>Reversal Date</span>
+        <input
+          type="date"
+          value={reversalDate}
+          min={postingDate || undefined}
+          disabled={locked || saving}
+          title={lockTitle}
+          onChange={(event) => changeDate(event.target.value)}
+        />
+      </label>
+      <label className="reversal-field" title={lockTitle}>
+        <span>Reversal Reason <span className="info-tip" tabIndex={0} title="02 is standard for accruals — SAP posts the reversal in a later, open period." aria-label="02 is standard for accruals — SAP posts the reversal in a later, open period.">i</span></span>
+        <select value={reversalReason} disabled={locked || saving} title={lockTitle} onChange={(event) => changeReason(event.target.value)}>
+          {REVERSAL_REASON_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </select>
+      </label>
+      <div className="reversal-field" title={lockTitle}>
+        <span>Reversal Period</span>
+        <b className="reversal-readonly">{formatReversalPeriod(reversalPeriod)}</b>
+      </div>
+    </div>
+    {closedPeriod && <div className="reversal-warning" role="status">This date is in a closed period. SAP may reject the reversal. Use the first day of the next open period.</div>}
+    {error && <div className="reversal-config-error" role="alert">{error}</div>}
+    {saving && <div className="reversal-config-saving">Saving reversal configuration…</div>}
+  </section>;
 }
 
 function Workflow({ embedded = false }: { embedded?: boolean }) {
@@ -1044,6 +1255,23 @@ function Workflow({ embedded = false }: { embedded?: boolean }) {
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     const link = document.createElement("a"); link.href = url; link.download = `${journal.document_number}-gl.csv`; link.click(); URL.revokeObjectURL(url);
   };
+  const downloadZfiu6010 = () => {
+    if (!journal) return;
+    void (async () => {
+      setError("");
+      try {
+        const blob = await api.exportZfiu6010(journal.id);
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `ZFIU6010_Export_${journal.id}.xlsx`;
+        link.click();
+        URL.revokeObjectURL(url);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "The ZFIU6010 export could not be generated.");
+      }
+    })();
+  };
   useEffect(() => { api.journals().then(setHistory).catch((err: Error) => setError(err.message)); }, []);
   useEffect(() => {
     if (step !== 2 || !validation) return;
@@ -1227,9 +1455,52 @@ function Workflow({ embedded = false }: { embedded?: boolean }) {
           {selectedHasLowConfidence && <label className="low-confidence-check"><input type="checkbox" checked={lowConfidenceConfirmed} onChange={(event) => setLowConfidenceConfirmed(event.target.checked)} />I have reviewed the selected Low-confidence AI predictions and will make the final decision manually.</label>}
           <div className="allocation-footer"><span><StatusPill status={`${allocationLines.filter((line) => line.eligible).length} eligible`} /><span className="muted-copy">· {allocationLines.filter((line) => line.awaitingConfirmation).length} need confirmation · {allocationLines.filter((line) => !line.eligible && !line.awaitingConfirmation).length} excluded</span></span><button className="button button-primary" disabled={busy || readyInvoicesLoading || selected.length === 0 || (selectedHasLowConfidence && !lowConfidenceConfirmed) || selected.some((id) => allocationLines.find((line) => line.id === id)?.awaitingConfirmation && !confirmed.includes(id))} onClick={create}>{busy ? "Preparing…" : "Create journal"} <span>→</span></button></div>
         </div>}
-        {step === 3 && journal && <div className="approval-panel"><div className="panel-eyebrow">STEP 4 · FINANCE APPROVAL</div><div className="approval-heading"><div><h2>Review journal proposal</h2><p>Company {companyCode} · {journal.period} · {journal.lines?.length ?? selected.length} invoice lines</p></div><StatusPill status={journal.status} /></div>{journal.lines?.some((line) => !line.costCenter) && <p className="reason-line">Cost centers are assigned from the configured SAP default when the journal is posted.</p>}<div className="table-wrap"><table className="invoice-table journal-table"><thead><tr><th>ACCOUNT</th><th>DESCRIPTION</th><th>INVOICE</th><th>COST CENTER</th><th>DEBIT ({currency})</th><th>CREDIT ({currency})</th></tr></thead><tbody>{journal.lines?.map((line, index) => <tr key={`${line.invoiceId}-${index}`}><td>{line.glAccount}<small className="secondary-line">Expense</small></td><td>{line.glDescription}</td><td>{line.invoiceNumber}</td><td>{line.costCenter || "—"}</td><td className="amount-cell">{money(line.amount, currency)}</td><td>—</td></tr>)}<tr className="journal-credit"><td>219900</td><td>Accrual liability</td><td>—</td><td>—</td><td>—</td><td className="amount-cell">{money(journal.total_amount, currency)}</td></tr></tbody><tfoot><tr><td colSpan={4}>Journal total</td><td className="amount-cell">{money(journal.total_amount, currency)}</td><td className="amount-cell">{money(journal.total_amount, currency)}</td></tr></tfoot></table></div><div className="approval-actions"><button className="button button-outline danger-outline" disabled={busy || journal.status !== "Draft"} onClick={returnForCorrection}>Return for correction</button><button className="button button-primary" disabled={busy || journal.status !== "Draft"} onClick={approve}>{busy ? "Approving…" : "Approve journal"} <span>→</span></button></div></div>}
-        {step === 4 && journal && <div className="workflow-panel"><div className="panel-icon purple"><Icon name="journal" /></div><div className="panel-eyebrow">STEP 5 · SAP POSTING</div><h2>Journal approved and ready to post</h2><p>Journal {journal.id.slice(0, 8)} will be posted to SAP S/4HANA company {journal.company_code} for period {journal.period}. SAP will schedule the accrual reversal for the first day of the month after the posting date.</p><div className="post-summary"><span><small>JOURNAL TOTAL</small><b>{money(journal.total_amount, currency)}</b></span><span><small>DEBIT / CREDIT</small><b>Balanced</b></span><span><small>PERIOD</small><b>{journal.period}</b></span><span><small>COMPANY</small><b>{journal.company_code}</b></span></div><button className="button button-primary" disabled={busy || journal.status !== "Approved"} onClick={postToSap}>{busy ? <><span className="button-spinner" aria-hidden="true" />Posting to SAP…</> : "Post to SAP"} {!busy && <span>→</span>}</button></div>}
-        {step === 5 && journal && <div className="complete-panel"><div className="complete-icon">✓</div><div className="panel-eyebrow">STEP 6 · COMPLETED</div><h2>SAP posting completed</h2><p>SAP document {journal.document_number} was posted for company {journal.company_code}, period {journal.period}. The accrual reversal is scheduled for the first day of the month after the posting date.</p><div className="posted-document"><span><small>SAP DOCUMENT</small><b>{journal.document_number}</b></span><span><small>JOURNAL TOTAL</small><b>{money(journal.total_amount, currency)}</b></span><span><small>PERIOD</small><b>{journal.period}</b></span><span><small>REMAINING ELIGIBLE</small><b>{money(remainingEligibleAmount, currency)}</b></span></div><div className="complete-actions"><button className="button button-outline" onClick={downloadGl}><Icon name="download" /> Download GL CSV</button><button className="button button-primary" onClick={nextBatch}><Icon name="plus" /> Select more invoices</button></div>{sapResponseXml && <details className="sap-response-details"><summary>View raw SAP response</summary><pre className="settings-pre">{sapResponseXml}</pre></details>}<div className="history-list"><h3>Journal history</h3>{history.slice(0, 5).map((item) => <div className="history-item" key={item.id}><div><b>{item.document_number ?? `JRN-${item.id.slice(0, 8)}`}</b><small>{item.period} · {item.line_count ?? 0} lines</small></div><StatusPill status={item.status} /><strong>{money(item.total_amount, item.currency)}</strong></div>)}</div></div>}
+        {step === 3 && journal && <div className="approval-panel"><div className="panel-eyebrow">STEP 4 · FINANCE APPROVAL</div><div className="approval-heading"><div><h2>Review journal proposal</h2><p>Company {companyCode} · {journal.period} · {journal.lines?.length ?? selected.length} invoice lines</p></div><StatusPill status={journal.status} /></div><ReversalConfigSection journal={journal} onUpdated={setJournal} />{journal.lines?.some((line) => !line.costCenter) && <p className="reason-line">Cost centers are assigned from the configured SAP default when the journal is posted.</p>}<div className="table-wrap"><table className="invoice-table journal-table"><thead><tr><th>ACCOUNT</th><th>DESCRIPTION</th><th>INVOICE</th><th>COST CENTER</th><th>DEBIT ({currency})</th><th>CREDIT ({currency})</th></tr></thead><tbody>{journal.lines?.map((line, index) => <tr key={`${line.invoiceId}-${index}`}><td>{line.glAccount}<small className="secondary-line">Expense</small></td><td>{line.glDescription}</td><td>{line.invoiceNumber}</td><td>{line.costCenter || "—"}</td><td className="amount-cell">{money(line.amount, currency)}</td><td>—</td></tr>)}<tr className="journal-credit"><td>219900</td><td>Accrual liability</td><td>—</td><td>—</td><td>—</td><td className="amount-cell">{money(journal.total_amount, currency)}</td></tr></tbody><tfoot><tr><td colSpan={4}>Journal total</td><td className="amount-cell">{money(journal.total_amount, currency)}</td><td className="amount-cell">{money(journal.total_amount, currency)}</td></tr></tfoot></table></div><div className="approval-actions"><button className="button button-outline danger-outline" disabled={busy || journal.status !== "Draft"} onClick={returnForCorrection}>Return for correction</button><button className="button button-primary" disabled={busy || journal.status !== "Draft"} onClick={approve}>{busy ? "Approving…" : "Approve journal"} <span>→</span></button></div></div>}
+        {step === 4 && journal && <div className="workflow-panel">
+          <div className="panel-icon purple"><Icon name="journal" /></div>
+          <div className="panel-eyebrow">STEP 5 · SAP POSTING</div>
+          <h2>Journal approved and ready to post</h2>
+          <p>Journal {journal.id.slice(0, 8)} will be posted to SAP S/4HANA company {journal.company_code} for period {journal.period}. The accrual will be reversed when the matching AP invoice is detected in SAP.</p>
+          <section className="posting-payload-card">
+            <h3>Posting Payload Summary</h3>
+            <div className="posting-payload-grid">
+              <div><small>Company Code</small><b>{journal.company_code}</b></div>
+              <div><small>Document Type</small><b>SA</b></div>
+              <div><small>Posting Date</small><b>{date(journal.posting_date ?? lastDayOfPeriod(journal.period))}</b></div>
+              <div><small>Currency</small><b>{journal.currency}</b></div>
+              <div><small>Reversal Date</small><b>{date(journal.reversal_date)}</b></div>
+              <div><small>Reversal Reason</small><b>{reversalReasonShortLabel(journal.reversal_reason)}</b></div>
+            </div>
+            <div className="posting-payload-note"><span className="info-icon">i</span><span>SAP will NOT auto-reverse this document. The reversal will be posted when the matching AP invoice is detected in SAP.</span></div>
+          </section>
+          <div className="post-summary"><span><small>JOURNAL TOTAL</small><b>{money(journal.total_amount, currency)}</b></span><span><small>DEBIT / CREDIT</small><b>Balanced</b></span><span><small>PERIOD</small><b>{journal.period}</b></span><span><small>COMPANY</small><b>{journal.company_code}</b></span></div>
+          <div className="posting-actions">
+            <button className="button button-outline" onClick={downloadZfiu6010}><Icon name="download" /> Download ZFIU6010 (Excel)</button>
+            <button className="button button-primary" disabled={busy || journal.status !== "Approved"} onClick={postToSap}>{busy ? <><span className="button-spinner" aria-hidden="true" />Posting to SAP…</> : "Post to SAP"} {!busy && <span>→</span>}</button>
+          </div>
+        </div>}
+        {step === 5 && journal && <div className="complete-panel">
+          <div className="complete-icon">✓</div>
+          <div className="panel-eyebrow">STEP 6 · COMPLETED</div>
+          <h2>SAP posting completed</h2>
+          <p>SAP document {journal.document_number} was posted for company {journal.company_code}, period {journal.period}. The accrual will be reversed automatically once the matching AP invoice is detected in SAP.</p>
+          <div className="posted-document"><span><small>SAP DOCUMENT</small><b>{journal.document_number}</b></span><span><small>JOURNAL TOTAL</small><b>{money(journal.total_amount, currency)}</b></span><span><small>PERIOD</small><b>{journal.period}</b></span><span><small>REMAINING ELIGIBLE</small><b>{money(remainingEligibleAmount, currency)}</b></span></div>
+          <section className="reversal-schedule-card">
+            <h3>Reversal Schedule</h3>
+            <div className="reversal-schedule-grid">
+              <div><small>ORIGINAL ACCRUAL DOC</small><b>{journal.document_number ?? journal.linkedDocuments?.accrualDocument ?? "—"}</b></div>
+              <div><small>REVERSAL DATE</small><b>{date(journal.reversal_date ?? journal.linkedDocuments?.reversalDate)}</b></div>
+              <div><small>REVERSAL REASON</small><b>{reversalReasonFullLabel(journal.reversal_reason ?? journal.linkedDocuments?.reversalReason)}</b></div>
+              <div><small>REVERSAL STATUS</small><ReversalStatusBadge status={journal.reversal_status ?? journal.linkedDocuments?.reversalStatus ?? "Scheduled"} /></div>
+              <div><small>AP INVOICE DOC</small><b>{journal.ap_invoice_document_number ?? journal.linkedDocuments?.apInvoiceDocument ?? "—"}</b></div>
+              <div><small>REVERSAL DOC</small><b>{journal.reversal_document_number ?? journal.linkedDocuments?.reversalDocument ?? "—"}</b></div>
+            </div>
+            <Link className="reversal-center-link" to="/reversal" state={{ journalId: journal.id }}>View reversal in Reversal Center →</Link>
+          </section>
+          <div className="complete-actions"><button className="button button-outline" onClick={downloadGl}><Icon name="download" /> Download GL CSV</button><button className="button button-outline" onClick={downloadZfiu6010}><Icon name="download" /> Download ZFIU6010 (Excel)</button><button className="button button-primary" onClick={nextBatch}><Icon name="plus" /> Select more invoices</button></div>
+          {sapResponseXml && <details className="sap-response-details"><summary>View raw SAP response</summary><pre className="settings-pre">{sapResponseXml}</pre></details>}
+          <div className="history-list"><h3>Journal history</h3>{history.slice(0, 5).map((item) => <div className="history-item" key={item.id}><div><b>{item.document_number ?? `JRN-${item.id.slice(0, 8)}`}</b><small>{item.period} · {item.line_count ?? 0} lines</small></div><StatusPill status={item.status} /><strong>{money(item.total_amount, item.currency)}</strong></div>)}</div>
+        </div>}
       </div>
       <div className="workflow-nav">
         <button className="button button-outline" disabled={step === 0} onClick={() => goToStep(step - 1)}>← Previous</button>
@@ -1250,11 +1521,82 @@ function Workflow({ embedded = false }: { embedded?: boolean }) {
   </div>;
 }
 
+function JournalDetailDialog({ journal, onClose }: { journal: Journal; onClose: () => void }) {
+  const lines = journal.lines ?? [];
+  const lineCount = journal.line_count ?? lines.length;
+  const reference = `JRN-${journal.id.slice(0, 8)}`;
+  const timestamp = (value?: string | null) => value ? new Date(value).toLocaleString("en-SG") : "—";
+  return <div className="modal-backdrop" onClick={onClose}>
+    <section className="modal journal-detail-modal" role="dialog" aria-modal="true" aria-labelledby="journal-detail-title" onClick={(event) => event.stopPropagation()}>
+      <header className="modal-header">
+        <div><div className="eyebrow">JOURNAL DOCUMENT</div><h2 id="journal-detail-title">{journal.document_number ?? reference}</h2><p>{journal.company_code} · {journal.period} · {journal.currency} · {lineCount} invoice line{lineCount === 1 ? "" : "s"}</p></div>
+        <div className="journal-detail-head"><StatusPill status={journal.status} /><button type="button" className="icon-button" onClick={onClose} aria-label="Close journal details"><Icon name="close" /></button></div>
+      </header>
+      <div className="detail-grid journal-detail-grid">
+        <div className="detail-item"><small>SAP DOCUMENT</small><b>{journal.document_number ?? "Not posted"}</b></div>
+        <div className="detail-item"><small>APPLICATION REFERENCE</small><b>{reference}</b></div>
+        <div className="detail-item"><small>STATUS</small><b>{journal.status}</b></div>
+        <div className="detail-item"><small>COMPANY CODE</small><b>{journal.company_code}</b></div>
+        <div className="detail-item"><small>PERIOD</small><b>{journal.period}</b></div>
+        <div className="detail-item"><small>CURRENCY</small><b>{journal.currency}</b></div>
+        <div className="detail-item"><small>JOURNAL TOTAL</small><b>{money(journal.total_amount, journal.currency)}</b></div>
+        <div className="detail-item"><small>INVOICE LINES</small><b>{lineCount}</b></div>
+        <div className="detail-item"><small>REVERSAL PERIOD</small><b>{journal.reversal_period ?? "—"}</b></div>
+        <div className="detail-item"><small>CREATED</small><b>{timestamp(journal.created_at)}</b></div>
+        <div className="detail-item"><small>APPROVED</small><b>{timestamp(journal.approved_at)}</b></div>
+        <div className="detail-item"><small>POSTED</small><b>{timestamp(journal.posted_at)}</b></div>
+        <div className="detail-item"><small>REVERSED</small><b>{timestamp(journal.reversed_at)}</b></div>
+        <div className="detail-item"><small>EVIDENCE VERIFIED</small><b>{journal.evidence_verified ? "Yes" : "No"}</b></div>
+        <div className="detail-item"><small>EVIDENCE REFERENCE</small><b>{journal.evidence_reference ?? "—"}</b></div>
+        <div className="detail-item"><small>ACTUAL AMOUNT</small><b>{journal.actual_amount === null || journal.actual_amount === undefined ? "—" : money(journal.actual_amount, journal.currency)}</b></div>
+        <div className="detail-item"><small>JOURNAL ID</small><b>{journal.id}</b></div>
+        {journal.approval_comment && <div className="detail-item journal-detail-wide"><small>APPROVAL COMMENT</small><b>{journal.approval_comment}</b></div>}
+      </div>
+      <div className="journal-detail-lines">
+        <h3>Journal lines</h3>
+        <div className="table-wrap"><table className="invoice-table journal-detail-table">
+          <thead><tr><th>INVOICE</th><th>VENDOR</th><th>INVOICE DATE</th><th>GL ACCOUNT</th><th>DESCRIPTION</th><th>COST CENTER</th><th>WBS</th><th>TAX CODE</th><th>DEBIT</th><th>CREDIT</th><th>CREDIT ACCOUNT</th></tr></thead>
+          <tbody>{lines.length ? lines.map((line, index) => <tr key={`${line.invoiceId}-${index}`}>
+            <td><b>{line.invoiceNumber}</b><small className="secondary-line">Line {String(line.lineItemNumber).padStart(2, "0")}</small></td>
+            <td>{line.vendorName}</td>
+            <td>{date(line.invoiceDate)}</td>
+            <td>{line.glAccount}</td>
+            <td>{line.glDescription}</td>
+            <td>{line.costCenter || "—"}</td>
+            <td>{line.wbs || "—"}</td>
+            <td>{line.taxCode || "—"}</td>
+            <td className="amount-cell">{money(line.amount, journal.currency)}</td>
+            <td>—</td>
+            <td>{line.creditAccount}</td>
+          </tr>) : <tr><td colSpan={11} className="empty-row">No line items returned for this journal.</td></tr>}</tbody>
+          <tfoot><tr><td colSpan={8}>Journal total</td><td className="amount-cell">{money(journal.total_amount, journal.currency)}</td><td className="amount-cell">{money(journal.total_amount, journal.currency)}</td><td>{lines[0]?.creditAccount ?? "—"}</td></tr></tfoot>
+        </table></div>
+      </div>
+      <footer className="modal-footer"><button type="button" className="button button-outline" onClick={onClose}>Close</button></footer>
+    </section>
+  </div>;
+}
+
 function JournalDocuments() {
   const [journals, setJournals] = useState<Journal[]>([]);
+  const [detail, setDetail] = useState<Journal | null>(null);
+  const [loadingId, setLoadingId] = useState("");
   const [error, setError] = useState("");
   useEffect(() => { api.journals().then(setJournals).catch((err: Error) => setError(err.message)); }, []);
-  return <div className="page-content"><PageTitle eyebrow="MONITORING / JOURNALS" title="Journal Documents" description="Review accrual journals, approvals and document references." actions={<Link to="/workflow" className="button button-primary"><Icon name="plus" /> New journal</Link>} />{error && <ErrorBanner message={error} />}<section className="table-card"><div className="table-heading"><div><h2>Journal register</h2><p>All journals created for Esker Invoice Accruals</p></div></div><div className="table-wrap"><table className="invoice-table"><thead><tr><th>JOURNAL / DOCUMENT</th><th>PERIOD</th><th>COMPANY</th><th>LINES</th><th>TOTAL</th><th>STATUS</th><th>CREATED</th></tr></thead><tbody>{journals.length ? journals.map((item) => <tr key={item.id}><td><b>{item.document_number ?? `JRN-${item.id.slice(0, 8)}`}</b><small className="secondary-line">{item.id}</small></td><td>{item.period}</td><td>{item.company_code}</td><td>{item.line_count ?? "—"}</td><td className="amount-cell">{money(item.total_amount, item.currency)}</td><td><StatusPill status={item.status} /></td><td>{new Date(item.created_at).toLocaleDateString("en-SG")}</td></tr>) : <tr><td colSpan={7} className="empty-row">No journal documents yet. Start processing invoices to create one.</td></tr>}</tbody></table></div></section></div>;
+  const openDetail = async (id: string) => {
+    setError("");
+    setLoadingId(id);
+    try {
+      setDetail(await api.journal(id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The journal details could not be loaded.");
+    } finally {
+      setLoadingId("");
+    }
+  };
+  return <div className="page-content journal-documents-page"><PageTitle eyebrow="MONITORING / JOURNALS" title="Journal Documents" description="Review accrual journals, approvals and document references. Select a journal to see every detail." actions={<Link to="/workflow" className="button button-primary"><Icon name="plus" /> New journal</Link>} />{error && <ErrorBanner message={error} onClose={() => setError("")} />}<section className="table-card"><div className="table-heading"><div><h2>Journal register</h2><p>All journals created for Esker Invoice Accruals</p></div></div><div className="table-wrap"><table className="invoice-table"><thead><tr><th>JOURNAL / DOCUMENT</th><th>PERIOD</th><th>COMPANY</th><th>LINES</th><th>TOTAL</th><th>STATUS</th><th>CREATED</th><th></th></tr></thead><tbody>{journals.length ? journals.map((item) => <tr key={item.id} className="click-row" onClick={() => void openDetail(item.id)}>
+    <td><b>{item.document_number ?? `JRN-${item.id.slice(0, 8)}`}</b><small className="secondary-line">{item.id}</small></td><td>{item.period}</td><td>{item.company_code}</td><td>{item.line_count ?? "-"}</td><td className="amount-cell">{money(item.total_amount, item.currency)}</td><td><StatusPill status={item.status} /></td><td>{new Date(item.created_at).toLocaleDateString("en-SG")}</td><td className="journal-open-cell">{loadingId === item.id ? "Loading…" : "View details ›"}</td>
+  </tr>) : <tr><td colSpan={8} className="empty-row">No journal documents yet. Start processing invoices to create one.</td></tr>}</tbody></table></div></section>{detail && <JournalDetailDialog journal={detail} onClose={() => setDetail(null)} />}</div>;
 }
 
 function Reconciliation() {
@@ -1272,25 +1614,490 @@ function Reconciliation() {
   return <div className="page-content"><PageTitle eyebrow="MONITORING / CONTROLS" title="Reconciliation" description="Record supporting evidence and compare actual amounts with posted accruals." />{error && <ErrorBanner message={error} onClose={() => setError("")} />}{message && <div className="success-banner">✓ {message}</div>}<div className="monitoring-grid"><section className="table-card"><div className="table-heading"><div><h2>Posted journals</h2><p>Reconcile recorded expenses against each accrual</p></div></div><div className="table-wrap"><table className="invoice-table"><thead><tr><th>DOCUMENT</th><th>ACCRUAL</th><th>ACTUAL</th><th>VARIANCE</th><th>EVIDENCE</th></tr></thead><tbody>{posted.map((item) => <tr key={item.id} className={selected === item.id ? "selected-row" : ""} onClick={() => { setSelected(item.id); setActual(item.actual_amount?.toString() ?? ""); setReference(item.evidence_reference ?? ""); setVerified(item.evidence_verified); }}><td><b>{item.document_number}</b><small className="secondary-line">{item.period}</small></td><td>{money(item.total_amount, item.currency)}</td><td>{item.actual_amount === null ? "—" : money(item.actual_amount, item.currency)}</td><td>{item.variance == null ? "—" : money(item.variance, item.currency)}</td><td>{item.evidence_verified ? <StatusPill status="Verified" /> : <StatusPill status="Pending" />}</td></tr>)}{posted.length === 0 && <tr><td colSpan={5} className="empty-row">No posted journals to reconcile.</td></tr>}</tbody></table></div></section><form className="form-card" onSubmit={save}><div className="form-card-title"><div className="panel-icon blue"><Icon name="reconcile" /></div><div><h2>Reconciliation evidence</h2><p>Evidence is required before a reversal can be created.</p></div></div><label>Posted journal<select required value={selected} onChange={(event) => setSelected(event.target.value)}><option value="">Select a journal</option>{posted.map((item) => <option key={item.id} value={item.id}>{item.document_number} · {item.period}</option>)}</select></label><label>Evidence reference<input required value={reference} onChange={(event) => setReference(event.target.value)} placeholder="e.g. INV-REC-2026-11" /></label><label>Actual amount (SGD)<input required type="number" min="0" step="0.01" value={actual} onChange={(event) => setActual(event.target.value)} placeholder="0.00" /></label>{selected && actual !== "" && <div className="variance-preview">Variance <b>{money(Number(actual) - (posted.find((item) => item.id === selected)?.total_amount ?? 0))}</b></div>}<label className="checkbox-label"><input type="checkbox" checked={verified} onChange={(event) => setVerified(event.target.checked)} /> Evidence reviewed and verified by Finance</label><button className="button button-primary" disabled={!selected}>Save reconciliation</button></form></div></div>;
 }
 
+type ReversalRow = {
+  journalId: string;
+  invoiceNumber: string | null;
+  companyCode: string;
+  vendorName: string | null;
+  sapDocumentNumber: string | null;
+  apInvoiceDocumentNumber: string | null;
+  reversalDocumentNumber: string | null;
+  intendedReversalPeriod: string | null;
+  reversalStatus: string;
+  reversalReason: string;
+  apInvoicePostedAt: string | null;
+  daysSincePosting: number | null;
+  canReverseNow: boolean;
+  blockReason: string | null;
+  currency: string;
+  totalAmount: number;
+  postingDate: string | null;
+  reversalDate: string | null;
+  reversalError: string | null;
+};
+
+const REVERSAL_STATUS_ORDER: Record<string, number> = {
+  "Ready to Reverse": 0,
+  Scheduled: 1,
+  Exception: 2,
+  Reversed: 3,
+  Cancelled: 4,
+};
+
+function dueToRow(item: DueReversal): ReversalRow {
+  return {
+    journalId: item.journalId,
+    invoiceNumber: item.invoiceNumber,
+    companyCode: item.companyCode,
+    vendorName: item.vendorName,
+    sapDocumentNumber: item.sapDocumentNumber,
+    apInvoiceDocumentNumber: item.apInvoiceDocumentNumber,
+    reversalDocumentNumber: item.reversalDocumentNumber,
+    intendedReversalPeriod: item.intendedReversalPeriod,
+    reversalStatus: item.reversalStatus || "Scheduled",
+    reversalReason: item.reversalReason || "02",
+    apInvoicePostedAt: item.apInvoicePostedAt,
+    daysSincePosting: item.daysSincePosting,
+    canReverseNow: item.canReverseNow,
+    blockReason: item.blockReason,
+    currency: item.currency,
+    totalAmount: Number(item.totalAmount ?? 0),
+    postingDate: item.postingDate,
+    reversalDate: item.reversalDate,
+    reversalError: item.reversalError,
+  };
+}
+
+function journalToReversalRow(journal: Journal): ReversalRow {
+  return {
+    journalId: journal.id,
+    invoiceNumber: journal.invoice_number ?? journal.linkedDocuments?.invoiceNumber ?? null,
+    companyCode: journal.company_code,
+    vendorName: journal.vendor_name ?? null,
+    sapDocumentNumber: journal.document_number ?? journal.linkedDocuments?.accrualDocument ?? null,
+    apInvoiceDocumentNumber: journal.ap_invoice_document_number ?? journal.linkedDocuments?.apInvoiceDocument ?? null,
+    reversalDocumentNumber: journal.reversal_document_number ?? journal.linkedDocuments?.reversalDocument ?? null,
+    intendedReversalPeriod: journal.intended_reversal_period ?? journal.reversal_period ?? journal.reversal_date?.slice(0, 7) ?? null,
+    reversalStatus: String(journal.reversal_status ?? (journal.status === "Reversed" ? "Reversed" : "Scheduled")),
+    reversalReason: journal.reversal_reason ?? journal.linkedDocuments?.reversalReason ?? "02",
+    apInvoicePostedAt: journal.ap_invoice_posted_at ?? null,
+    daysSincePosting: null,
+    canReverseNow: false,
+    blockReason: "Already reversed",
+    currency: journal.currency,
+    totalAmount: Number(journal.total_amount ?? 0),
+    postingDate: journal.posting_date ?? null,
+    reversalDate: journal.reversal_date ?? journal.linkedDocuments?.reversalDate ?? null,
+    reversalError: journal.reversal_error ?? null,
+  };
+}
+
+function LinkedDocumentModal({ journalId, fallback, onClose }: { journalId: string; fallback: ReversalRow; onClose: () => void }) {
+  const [docs, setDocs] = useState<LinkedDocumentsResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [activeStep, setActiveStep] = useState<"invoice" | "accrual" | "ap" | "reversal" | null>(null);
+  const [items, setItems] = useState<{ step: string; status: number; body: string; loading: boolean; error: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    api.linkedDocuments(journalId)
+      .then((result) => {
+        if (active) setDocs(result);
+      })
+      .catch((loadError: Error) => {
+        if (active) setError(loadError.message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [journalId]);
+
+  const invoiceNumber = docs?.invoiceNumber ?? fallback.invoiceNumber;
+  const accrualDocument = docs?.accrualDocument ?? docs?.sapDocumentNumber ?? fallback.sapDocumentNumber;
+  const apDocument = docs?.apInvoiceDocument ?? fallback.apInvoiceDocumentNumber;
+  const reversalDocument = docs?.reversalDocument ?? fallback.reversalDocumentNumber;
+  const companyCode = docs?.companyCode ?? fallback.companyCode;
+  const postingDate = docs?.postingDate ?? fallback.postingDate;
+  const reversalDate = docs?.reversalDate ?? fallback.reversalDate;
+  const reversalStatus = docs?.reversalStatus ?? fallback.reversalStatus;
+  const reversalReason = docs?.reversalReason ?? fallback.reversalReason;
+  const reversalError = docs?.reversalError ?? fallback.reversalError;
+  const postingYear = String(postingDate ?? `${fallback.intendedReversalPeriod ?? "2026"}-01`).slice(0, 4);
+  const reversalYear = String(reversalDate ?? `${fallback.intendedReversalPeriod ?? postingYear}-01`).slice(0, 4);
+  const apCompanyCode = docs?.apInvoiceCompanyCode ?? companyCode;
+  const apFiscalYear = docs?.apInvoiceFiscalYear ?? postingYear;
+
+  const loadItems = async (step: "invoice" | "accrual" | "ap" | "reversal", docCompany: string, docFiscalYear: string, documentNumber: string | null) => {
+    setActiveStep(step);
+    if (step === "invoice") {
+      setItems(null);
+      return;
+    }
+    if (!documentNumber) {
+      setItems({ step, status: 0, body: "", loading: false, error: "No document number is linked for this step yet." });
+      return;
+    }
+    if (!docCompany || !docFiscalYear) {
+      setItems({ step, status: 0, body: "", loading: false, error: "Company code or fiscal year is missing for this document." });
+      return;
+    }
+    setItems({ step, status: 0, body: "", loading: true, error: "" });
+    try {
+      const result = await api.readJournalItems(docCompany, docFiscalYear, documentNumber);
+      setItems({ step, status: result.status, body: result.body, loading: false, error: "" });
+    } catch (readError) {
+      setItems({ step, status: 0, body: "", loading: false, error: readError instanceof Error ? readError.message : "SAP line items could not be read." });
+    }
+  };
+
+  const renderItems = () => {
+    if (activeStep === null) return <div className="doc-chain-empty">Select a document in the chain to load its SAP line items.</div>;
+    if (activeStep === "invoice") {
+      return <div className="doc-chain-empty">Invoice <b>{invoiceNumber ?? "—"}</b> is the source Esker reference. Select Accrual, AP Invoice or Reversal to load SAP line items.</div>;
+    }
+    if (loading && !items) return <div className="doc-chain-empty">Loading linked documents…</div>;
+    if (!items || items.loading) return <div className="doc-chain-empty">Loading SAP line items…</div>;
+    if (items.error) return <div className="doc-chain-error">{items.error}</div>;
+    const view = buildODataView("readJournal", items.status, items.body);
+    if (!view) return <pre className="settings-pre">{items.body || "(empty response)"}</pre>;
+    if (view.records.length === 0) return <div className="doc-chain-empty">No line items were returned for this document.</div>;
+    return <div className="settings-records doc-chain-records">
+      {view.records.map((card, index) => <ODataRecordCard key={`${card.title}-${index}`} card={card} error={view.error} />)}
+    </div>;
+  };
+
+  return <div className="modal-backdrop" onClick={onClose}>
+    <section className="modal linked-documents-modal" role="dialog" aria-modal="true" aria-labelledby="linked-documents-title" onClick={(event) => event.stopPropagation()}>
+      <header className="modal-header">
+        <div>
+          <div className="eyebrow">LINKED DOCUMENT CHAIN</div>
+          <h2 id="linked-documents-title">{fallback.invoiceNumber ?? `Journal ${journalId.slice(0, 8)}`}</h2>
+          <p>{fallback.companyCode} · {fallback.vendorName ?? "Vendor not recorded"} · {money(fallback.totalAmount, fallback.currency)}</p>
+        </div>
+        <button type="button" className="icon-button" onClick={onClose} aria-label="Close linked documents"><Icon name="close" /></button>
+      </header>
+      <div className="doc-chain-meta">
+        <span><small>Reversal Date</small><b>{date(reversalDate)}</b></span>
+        <span><small>Reversal Reason</small><b>{reversalReasonShortLabel(reversalReason)}</b></span>
+        <span><small>Status</small><ReversalStatusBadge status={reversalStatus} /></span>
+        {docs?.apInvoicePostedAt && <span><small>AP Invoice Posted</small><b>{new Date(docs.apInvoicePostedAt).toLocaleString("en-SG")}</b></span>}
+      </div>
+      {error && <div className="doc-chain-error">{error}</div>}
+      {reversalError && <div className="doc-chain-error">{reversalError}</div>}
+      {loading && <div className="doc-chain-empty">Loading linked documents…</div>}
+      <div className="doc-chain">
+        <button type="button" className={`doc-chain-step ${activeStep === "invoice" ? "active" : ""}`} onClick={() => void loadItems("invoice", "", "", null)}>
+          <small>INVOICE</small><b>{invoiceNumber ?? "—"}</b>
+        </button>
+        <span className="doc-chain-arrow" aria-hidden="true">→</span>
+        <button type="button" className={`doc-chain-step ${activeStep === "accrual" ? "active" : ""}`} onClick={() => void loadItems("accrual", companyCode, postingYear, accrualDocument)}>
+          <small>ACCRUAL</small><b>{accrualDocument ?? "—"}</b>
+        </button>
+        <span className="doc-chain-arrow" aria-hidden="true">→</span>
+        <button type="button" className={`doc-chain-step ${activeStep === "ap" ? "active" : ""}`} onClick={() => void loadItems("ap", apCompanyCode, apFiscalYear, apDocument)}>
+          <small>AP INVOICE</small><b>{apDocument ?? "—"}</b>
+        </button>
+        <span className="doc-chain-arrow" aria-hidden="true">→</span>
+        <button type="button" className={`doc-chain-step ${activeStep === "reversal" ? "active" : ""}`} onClick={() => void loadItems("reversal", companyCode, reversalYear, reversalDocument)}>
+          <small>REVERSAL</small><b>{reversalDocument ?? "—"}</b>
+        </button>
+      </div>
+      <div className="doc-chain-items">{renderItems()}</div>
+      <footer className="modal-footer"><button type="button" className="button button-outline" onClick={onClose}>Close</button></footer>
+    </section>
+  </div>;
+}
+
 function ReversalCenter() {
+  const location = useLocation();
+  const focusJournalId = (location.state as { journalId?: string } | null)?.journalId ?? null;
+  const [due, setDue] = useState<DueReversal[]>([]);
   const [journals, setJournals] = useState<Journal[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState("");
-  const refresh = () => api.journals().then(setJournals).catch((err: Error) => setError(err.message));
-  useEffect(() => { void refresh(); }, []);
-  const reverse = async (item: Journal) => { setError(""); setMessage(""); setBusy(item.id); try { const result = await api.reverse(item.id); setMessage(`Journal ${item.document_number} reversed in ${result.reversal_period}.`); await refresh(); } catch (err) { setError(err instanceof Error ? err.message : "Unable to reverse journal."); } finally { setBusy(""); } };
-  const posted = journals.filter((item) => item.status === "Posted");
-  return <div className="page-content"><PageTitle eyebrow="MONITORING / CONTROLS" title="Reversal Center" description="Reverse posted accruals in the next period after reconciliation evidence is verified." />{error && <ErrorBanner message={error} onClose={() => setError("")} />}{message && <div className="success-banner">✓ {message}</div>}<section className="table-card"><div className="table-heading"><div><h2>Posted journals available for reversal</h2><p>Evidence must be verified before reversal.</p></div></div><div className="table-wrap"><table className="invoice-table"><thead><tr><th>DOCUMENT</th><th>PERIOD</th><th>ACCRUAL AMOUNT</th><th>RECONCILIATION</th><th>REVERSAL PERIOD</th><th></th></tr></thead><tbody>{posted.map((item) => <tr key={item.id}><td><b>{item.document_number}</b></td><td>{item.period}</td><td>{money(item.total_amount, item.currency)}</td><td>{item.evidence_verified ? <StatusPill status="Verified" /> : <StatusPill status="Pending" />}</td><td>{nextPeriod(item.period)}</td><td><button className="button button-outline button-compact" disabled={!item.evidence_verified || busy === item.id} onClick={() => reverse(item)}>{busy === item.id ? "Reversing…" : "Reverse journal"}</button></td></tr>)}{posted.length === 0 && <tr><td colSpan={6} className="empty-row">No posted journals are awaiting reversal.</td></tr>}</tbody></table></div></section><div className="info-strip"><span className="info-icon">i</span><span>Reversal entries are recorded in the application and are not transmitted to SAP. The reversal period is automatically set to the month after the original accrual period.</span></div></div>;
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [periodFilter, setPeriodFilter] = useState<"this-month" | "next-month" | "all">("all");
+  const [journalFilter, setJournalFilter] = useState<string | null>(focusJournalId);
+  const [selected, setSelected] = useState<{ journalId: string; row: ReversalRow } | null>(null);
+
+  useEffect(() => {
+    setJournalFilter(focusJournalId);
+  }, [focusJournalId]);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [dueRows, journalRows] = await Promise.all([api.dueReversals("all"), api.journals()]);
+      setDue(dueRows);
+      setJournals(journalRows);
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to load reversals.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const allRows = useMemo(() => {
+    const openRows = due.map(dueToRow);
+    const reversedRows = journals
+      .filter((journal) => String(journal.reversal_status ?? "") === "Reversed" || journal.status === "Reversed")
+      .map(journalToReversalRow);
+    const openIds = new Set(openRows.map((row) => row.journalId));
+    return [...openRows, ...reversedRows.filter((row) => !openIds.has(row.journalId))]
+      .sort((left, right) => {
+        const stage = (REVERSAL_STATUS_ORDER[left.reversalStatus] ?? 9) - (REVERSAL_STATUS_ORDER[right.reversalStatus] ?? 9);
+        if (stage !== 0) return stage;
+        return String(left.postingDate ?? "").localeCompare(String(right.postingDate ?? ""));
+      });
+  }, [due, journals]);
+
+  const thisMonth = currentPeriodValue();
+  const nextMonth = nextPeriod(thisMonth);
+  const periodScoped = useMemo(() => allRows.filter((row) => {
+    if (journalFilter && row.journalId !== journalFilter) return false;
+    if (periodFilter === "this-month") return row.intendedReversalPeriod === thisMonth;
+    if (periodFilter === "next-month") return row.intendedReversalPeriod === nextMonth;
+    return true;
+  }), [allRows, journalFilter, periodFilter, thisMonth, nextMonth]);
+
+  const kpi = useMemo(() => ({
+    scheduled: periodScoped.filter((row) => row.reversalStatus === "Scheduled").length,
+    ready: periodScoped.filter((row) => row.reversalStatus === "Ready to Reverse").length,
+    reversed: periodScoped.filter((row) => row.reversalStatus === "Reversed").length,
+    exception: periodScoped.filter((row) => row.reversalStatus === "Exception").length,
+  }), [periodScoped]);
+
+  const visible = useMemo(() => periodScoped.filter((row) => statusFilter === "all" || row.reversalStatus === statusFilter), [periodScoped, statusFilter]);
+
+  const execute = async (row: ReversalRow) => {
+    if (!row.canReverseNow || busy) return;
+    setError("");
+    setMessage("");
+    setBusy(row.journalId);
+    try {
+      const result = await api.executeReversal(row.journalId);
+      if (result.success) {
+        setMessage(`Reversal document ${result.reversalDocumentNumber} posted in SAP.`);
+      } else {
+        setError(result.errors.join(" | ") || "SAP rejected the reversal document.");
+      }
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to reverse journal.");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  return <div className="page-content reversal-center-page">
+    <PageTitle eyebrow="MONITORING / CONTROLS" title="Reversal Center" description="Track accruals scheduled for reversal and post the reversal once the matching AP invoice is detected in SAP." />
+    {error && <ErrorBanner message={error} onClose={() => setError("")} />}
+    {message && <div className="success-banner" role="status">✓ {message}</div>}
+    <div className="reversal-kpi-strip">
+      <div className="reversal-kpi reversal-kpi-scheduled"><span>Scheduled</span><b>{kpi.scheduled}</b></div>
+      <div className="reversal-kpi reversal-kpi-ready"><span>Ready to Reverse</span><b>{kpi.ready}</b></div>
+      <div className="reversal-kpi reversal-kpi-reversed"><span>Reversed</span><b>{kpi.reversed}</b></div>
+      <div className="reversal-kpi reversal-kpi-exception"><span>Exception</span><b>{kpi.exception}</b></div>
+    </div>
+    <section className="table-card">
+      <div className="table-heading">
+        <div><h2>Accruals due for reversal</h2><p>Rows highlight Scheduled (amber), Ready to Reverse (green) and Exception (red). Select a row to view its linked-document chain.</p></div>
+      </div>
+      <div className="reversal-toolbar">
+        <div className="filters">
+          <select aria-label="Status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+            <option value="all">All statuses</option>
+            <option value="Scheduled">Scheduled</option>
+            <option value="Ready to Reverse">Ready to Reverse</option>
+            <option value="Reversed">Reversed</option>
+            <option value="Exception">Exception</option>
+          </select>
+          <select aria-label="Period" value={periodFilter} onChange={(event) => setPeriodFilter(event.target.value as "this-month" | "next-month" | "all")}>
+            <option value="this-month">This month</option>
+            <option value="next-month">Next month</option>
+            <option value="all">All open</option>
+          </select>
+        </div>
+        {journalFilter && <button type="button" className="button button-outline button-compact" onClick={() => setJournalFilter(null)}>Filtered to journal {journalFilter.slice(0, 8)} · Show all</button>}
+      </div>
+      <div className="table-wrap">
+        <table className="invoice-table reversal-table">
+          <thead><tr>
+            <th>Journal</th><th>Company</th><th>Vendor</th><th>Accrual Doc</th><th>Amount</th><th>Posting Date</th><th>Reversal Date</th><th>Reversal Period</th><th>Reason</th><th>AP Invoice Doc</th><th>Reversal Doc</th><th>Status</th><th>Action</th>
+          </tr></thead>
+          <tbody>
+            {loading
+              ? <tr><td colSpan={13} className="empty-row">Loading reversals…</td></tr>
+              : visible.length
+                ? visible.map((row) => {
+                  const rowClass = `click-row reversal-row reversal-row-${reversalStatusClass(row.reversalStatus)}`;
+                  return <tr key={row.journalId} className={rowClass} onClick={() => setSelected({ journalId: row.journalId, row })}>
+                    <td><b>{row.invoiceNumber ?? `JRN-${row.journalId.slice(0, 8)}`}</b><small className="secondary-line">JRN-{row.journalId.slice(0, 8)}</small></td>
+                    <td>{row.companyCode}</td>
+                    <td>{row.vendorName ?? "—"}</td>
+                    <td>{row.sapDocumentNumber ?? "—"}</td>
+                    <td className="amount-cell">{money(row.totalAmount, row.currency)}</td>
+                    <td>{date(row.postingDate)}</td>
+                    <td>{date(row.reversalDate)}</td>
+                    <td>{row.intendedReversalPeriod ?? "—"}</td>
+                    <td>{row.reversalReason}</td>
+                    <td>{row.apInvoiceDocumentNumber ?? "—"}</td>
+                    <td>{row.reversalDocumentNumber ?? "—"}</td>
+                    <td><ReversalStatusBadge status={row.reversalStatus} /></td>
+                    <td>
+                      <span className="reverse-now-wrap" title={!row.canReverseNow ? row.blockReason ?? "Not ready to reverse" : "Post the reversal document to SAP"}>
+                        <button
+                          type="button"
+                          className="button button-outline button-compact"
+                          disabled={!row.canReverseNow || busy === row.journalId}
+                          onClick={(event) => { event.stopPropagation(); void execute(row); }}
+                        >{busy === row.journalId ? "Reversing…" : "Reverse Now"}</button>
+                      </span>
+                    </td>
+                  </tr>;
+                })
+                : <tr><td colSpan={13} className="empty-row">No reversals match these filters.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <div className="info-strip"><span className="info-icon">i</span><span>SAP no longer auto-reverses accruals. When the matching AP invoice is detected, the journal becomes <b>Ready to Reverse</b> and is posted to SAP once its reversal period is open.</span></div>
+    {selected && <LinkedDocumentModal journalId={selected.journalId} fallback={selected.row} onClose={() => setSelected(null)} />}
+  </div>;
 }
 
 function nextPeriod(period: string) { const date = new Date(`${period}-01T00:00:00Z`); date.setUTCMonth(date.getUTCMonth() + 1); return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`; }
 
+const AUDIT_STAGE_LABELS: Record<string, string> = {
+  created: "Created",
+  approved: "Approved",
+  posted: "Posted",
+  ap_detected: "AP invoice detected",
+  reversed: "Journal reversed in SAP",
+  reversal_error: "Reversal failed",
+  completed: "Completed",
+  ai: "AI prediction",
+  other: "Activity",
+};
+
+function auditTimestamp(value: string) {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? "—" : parsed.toLocaleString("en-SG", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function AuditDetails({ details }: { details: AuditLog["readableDetails"] }) {
+  if (!details.length) return null;
+  return <ul className="audit-detail-list">{details.map((detail, index) => <li key={`${detail.label}-${index}`} className={`audit-detail audit-detail-${detail.type}`}>
+    <span className="audit-detail-label">{detail.label}</span>
+    {detail.type === "badge" ? <span className="audit-badge">{detail.value}</span>
+      : detail.type === "success" ? <span className="audit-detail-value audit-detail-success"><span className="audit-detail-icon">✓</span>{detail.value}</span>
+      : detail.type === "error" ? <span className="audit-detail-value audit-detail-error"><span className="audit-detail-icon">!</span>{detail.value}</span>
+      : detail.type === "amount" ? <span className="audit-amount">{detail.value}</span>
+      : <span className="audit-detail-value">{detail.value}</span>}
+  </li>)}</ul>;
+}
+
+function AuditTimelineStep({ log }: { log: AuditLog }) {
+  return <li className={`audit-timeline-step audit-stage-${log.stage}`}>
+    <span className="audit-step-dot" aria-hidden="true" />
+    <div className="audit-step-body">
+      <div className="audit-step-heading"><b>{log.actionLabel}</b><span className="audit-step-meta">{log.user || "Unknown user"} · {auditTimestamp(log.timestamp)}</span></div>
+      <AuditDetails details={log.readableDetails} />
+      {log.rawResponse && <details className="audit-raw"><summary>View raw SAP response</summary><pre>{log.rawResponse}</pre></details>}
+    </div>
+  </li>;
+}
+
 function AuditTrail() {
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [error, setError] = useState("");
-  useEffect(() => { api.audit().then(setLogs).catch((err: Error) => setError(err.message)); }, []);
-  return <div className="page-content"><PageTitle eyebrow="MONITORING / CONTROLS" title="Audit Trail" description="A chronological record of accrual processing and journal state changes." />{error && <ErrorBanner message={error} />}<section className="table-card"><div className="table-heading"><div><h2>Recent activity</h2><p>Every state-changing action is recorded for audit purposes.</p></div><span className="result-count">{logs.length} records</span></div><div className="table-wrap"><table className="invoice-table"><thead><tr><th>TIMESTAMP</th><th>USER</th><th>ACTION</th><th>RECORD</th><th>DETAILS</th></tr></thead><tbody>{logs.map((log) => <tr key={log.id}><td>{new Date(log.created_at).toLocaleString("en-SG")}</td><td><span className="audit-user">{log.user_name.slice(0, 1)}</span>{log.user_name}</td><td><b>{log.action}</b></td><td><span className="company-pill">{log.record_type}</span><small className="secondary-line">{log.record_id}</small></td><td>{Object.keys(log.details ?? {}).length ? JSON.stringify(log.details) : "—"}</td></tr>)}{logs.length === 0 && <tr><td colSpan={5} className="empty-row">No audit activity yet. Journal changes will appear here.</td></tr>}</tbody></table></div></section></div>;
+  const [loading, setLoading] = useState(true);
+  const [recordFilter, setRecordFilter] = useState("all");
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    api.audit()
+      .then(setLogs)
+      .catch((err: Error) => setError(err.message))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const isJournal = (log: AuditLog) => log.record.toLowerCase() === "journal";
+  const visible = logs.filter((log) => {
+    const matchesRecord = recordFilter === "all" || (recordFilter === "journal" ? isJournal(log) : log.record.toLowerCase().includes("ai"));
+    const needle = query.trim().toLowerCase();
+    const matchesQuery = !needle || log.recordId.toLowerCase().includes(needle) || log.user.toLowerCase().includes(needle) || log.actionLabel.toLowerCase().includes(needle);
+    return matchesRecord && matchesQuery;
+  });
+
+  const journalGroups = new Map<string, AuditLog[]>();
+  for (const log of visible.filter(isJournal)) {
+    const group = journalGroups.get(log.recordId) ?? [];
+    group.push(log);
+    journalGroups.set(log.recordId, group);
+  }
+  const lifecycles = [...journalGroups.entries()].map(([recordId, entries]) => {
+    const sorted = [...entries].sort((left, right) => new Date(left.timestamp).getTime() - new Date(right.timestamp).getTime());
+    const staged = sorted.filter((log) => log.stage !== "other");
+    const latest = (staged.length ? staged : sorted)[(staged.length ? staged : sorted).length - 1];
+    return { recordId, entries: sorted, latest };
+  }).sort((left, right) => new Date(right.latest.timestamp).getTime() - new Date(left.latest.timestamp).getTime());
+  const otherActivity = visible.filter((log) => !isJournal(log));
+
+  return <div className="page-content audit-page">
+    <PageTitle eyebrow="MONITORING / CONTROLS" title="Audit Trail" description="A chronological record of accrual processing and journal state changes." />
+    {error && <ErrorBanner message={error} onClose={() => setError("")} />}
+    <section className="audit-section">
+      <div className="audit-section-heading">
+        <div><h2>Journal Lifecycles</h2><p>Each journal is grouped with its full lifecycle, oldest step first.</p></div>
+        <span className="result-count">{loading ? "Loading…" : `${visible.length} records`}</span>
+      </div>
+      <div className="audit-filter-bar">
+        <div className="filters">
+          <label className="audit-filter-label" htmlFor="audit-record-filter">Record type
+            <select id="audit-record-filter" value={recordFilter} onChange={(event) => setRecordFilter(event.target.value)}>
+              <option value="all">All records</option>
+              <option value="journal">Journal</option>
+              <option value="ai">AI Prediction</option>
+            </select>
+          </label>
+          <div className="search-field"><Icon name="search" /><input aria-label="Search audit activity" placeholder="Search journal ID or user" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
+        </div>
+      </div>
+      {loading ? <div className="table-card audit-state-card"><div className="empty-row">Loading audit activity…</div></div>
+        : lifecycles.length === 0 ? <div className="table-card audit-state-card"><div className="empty-row">No journal activity matches these filters.</div></div>
+        : <div className="audit-lifecycles">{lifecycles.map((lifecycle) => <article className="audit-card" key={lifecycle.recordId}>
+          <header className="audit-card-header">
+            <div><span className="panel-eyebrow">JOURNAL</span><h3>Journal {lifecycle.recordId.slice(0, 8)}</h3></div>
+            <span className={`audit-stage-badge audit-stage-badge-${lifecycle.latest.stage}`}>{AUDIT_STAGE_LABELS[lifecycle.latest.stage] ?? lifecycle.latest.stage}</span>
+          </header>
+          <ol className="audit-timeline">{lifecycle.entries.map((log) => <AuditTimelineStep log={log} key={log.id} />)}</ol>
+        </article>)}</div>}
+    </section>
+
+    <section className="audit-section">
+      <div className="audit-section-heading">
+        <div><h2>AI Predictions &amp; Other Activity</h2><p>Predictions, invoice changes and evidence actions outside a journal lifecycle.</p></div>
+        <span className="result-count">{otherActivity.length} entries</span>
+      </div>
+      {!loading && otherActivity.length === 0 ? <div className="table-card audit-state-card"><div className="empty-row">No other audit activity matches these filters.</div></div>
+        : <div className="table-card audit-other-card"><div className="audit-other-list">{otherActivity.map((log) => <article className="audit-other-row" key={log.id}>
+          <span className={`audit-stage-dot audit-stage-${log.stage}`} aria-hidden="true" />
+          <div className="audit-other-body">
+            <div className="audit-other-heading"><b>{log.actionLabel}</b><span className="audit-step-meta">{log.user || "Unknown user"} · {auditTimestamp(log.timestamp)}</span><span className="company-pill">{log.record || "activity"}</span></div>
+            <AuditDetails details={log.readableDetails} />
+            {log.rawResponse && <details className="audit-raw"><summary>View raw SAP response</summary><pre>{log.rawResponse}</pre></details>}
+          </div>
+        </article>)}</div></div>}
+    </section>
+  </div>;
 }
 
 function downloadXml(xml: string, filename: string) {
@@ -1305,7 +2112,16 @@ function downloadXml(xml: string, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-type SettingsTestResult = { label: string; status: number; body: string };
+type SettingsTestResult = { label: string; status: number; body: string; kind?: "readJournal" | "readGl" };
+
+function ODataRecordCard({ card, error }: { card: ODataCard; error: boolean }) {
+  return <article className={`settings-record${error ? " error" : ""}`}>
+    <h4>{card.title}</h4>
+    <dl className="settings-record-grid">
+      {card.fields.map((field) => <div className="settings-record-field" key={field.label}><dt>{field.label}</dt><dd>{field.value}</dd></div>)}
+    </dl>
+  </article>;
+}
 
 function Settings() {
   const [downloading, setDownloading] = useState({ single: false, bulk: false });
@@ -1351,8 +2167,8 @@ function Settings() {
     try {
       const result = kind === "readJournal"
         ? await api.readJournalItems(companyCode, fiscalYear, documentNumber)
-        : await api.readGlItems(documentNumber);
-      setOdataResult({ label: kind === "readJournal" ? "Read Journal Items" : "Read G/L Items", status: result.status, body: result.body || "(empty response)" });
+        : await api.readGlItems(documentNumber, companyCode, fiscalYear);
+      setOdataResult({ label: kind === "readJournal" ? "Read Journal Items" : "Read G/L Items", status: result.status, body: result.body || "(empty response)", kind });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to read from SAP.");
     } finally {
@@ -1406,7 +2222,17 @@ function Settings() {
               <Icon name="search" />{testing.readGl ? "Reading…" : "Read G/L Items"}
             </button>
           </div>
-          {odataResult && <div className="settings-response"><div className="settings-response-head"><strong>{odataResult.label}</strong><span className={`settings-status ${odataResult.status < 400 ? "ok" : "failed"}`}>HTTP {odataResult.status}</span></div><pre className="settings-pre">{odataResult.body}</pre></div>}
+          {odataResult && (() => {
+            const view = buildODataView(odataResult.kind ?? "readJournal", odataResult.status, odataResult.body);
+            return <div className="settings-response">
+              <div className="settings-response-head"><strong>{odataResult.label}</strong><span className={`settings-status ${odataResult.status < 400 ? "ok" : "failed"}`}>HTTP {odataResult.status}</span></div>
+              {view
+                ? view.records.length > 0
+                  ? <div className="settings-records">{view.records.map((card, index) => <ODataRecordCard key={`${card.title}-${index}`} card={card} error={view.error} />)}</div>
+                  : <p className="settings-empty">No line items were returned for this document.</p>
+                : <pre className="settings-pre">{odataResult.body}</pre>}
+            </div>;
+          })()}
         </div>
       </div>
     </section>

@@ -3,6 +3,14 @@ import { config } from "../config";
 import { pool } from "../db/pool";
 import { HttpError } from "../types";
 import { writeAudit } from "./auditService";
+import {
+  REVERSAL_REASON_CODES,
+  defaultReversalReason,
+  firstDayOfNextMonth,
+  lastDayOfMonth,
+  periodOf,
+} from "./reversalSchedule";
+import { fetchJournalEntryItemBasic, parseODataRows } from "./sapService";
 
 const userFrom = (user?: string) => user?.trim() || "Finance User";
 const begin = async () => {
@@ -24,12 +32,22 @@ export async function createJournal(body: {
 }) {
   const { proposeAccrual } = await import("./accrualService");
   const proposal = await proposeAccrual(body);
+  // FR-51: accruals post on the last day of the journal period and are scheduled
+  // to reverse on the first day of the following month. SAP receives a dummy
+  // far-future reversal date; the real reversal is driven by AP invoice detection.
+  const postingDate = lastDayOfMonth(proposal.period);
+  const reversalDate = firstDayOfNextMonth(postingDate);
+  const reversalReason = defaultReversalReason();
+  const intendedReversalPeriod = periodOf(reversalDate);
   const client = await begin();
   try {
     const journal = await client.query(
-      `INSERT INTO journals (company_code, currency, period, total_amount, status)
-       VALUES ($1, $2, $3, $4, 'Draft') RETURNING *`,
-      [proposal.companyCode, proposal.currency, proposal.period, proposal.total],
+      `INSERT INTO journals (
+         company_code, currency, period, total_amount, status,
+         posting_date, reversal_date, reversal_reason, intended_reversal_period, reversal_status
+       )
+       VALUES ($1, $2, $3, $4, 'Draft', $5, $6, $7, $8, 'Scheduled') RETURNING *`,
+      [proposal.companyCode, proposal.currency, proposal.period, proposal.total, postingDate, reversalDate, reversalReason, intendedReversalPeriod],
     );
     const journalId = journal.rows[0].id as string;
     for (const line of proposal.lines) {
@@ -39,7 +57,14 @@ export async function createJournal(body: {
         [journalId, line.id, (await client.query("SELECT gl_account FROM esker_invoices WHERE id = $1", [line.id])).rows[0].gl_account, config.accrualLiabilityAccount, line.amount],
       );
     }
-    await writeAudit(userFrom(body.user), "Journal created", "journal", journalId, { total: proposal.total }, client);
+    await writeAudit(userFrom(body.user), "Journal created", "journal", journalId, {
+      total: proposal.total,
+      reversalDate,
+      reversalReason,
+      intendedReversalPeriod,
+      companyCode: proposal.companyCode,
+      invoiceNumber: await journalInvoiceNumber(client, journalId),
+    }, client);
     await finish(client);
     return getJournal(journalId);
   } catch (error) {
@@ -48,10 +73,33 @@ export async function createJournal(body: {
   }
 }
 
+type Queryable = { query(text: string, values?: any[]): Promise<{ rows: any[] }> };
+
+async function journalInvoiceNumber(db: Queryable, journalId: string): Promise<string | null> {
+  const { rows } = await db.query(
+    `SELECT i.invoice_number
+     FROM journal_lines jl
+     JOIN esker_invoices i ON i.id = jl.invoice_id
+     WHERE jl.journal_id = $1
+     ORDER BY i.invoice_number
+     LIMIT 1`,
+    [journalId],
+  );
+  return (rows[0]?.invoice_number as string | undefined) ?? null;
+}
+
 export async function listJournals() {
   const { rows } = await pool.query(
     `SELECT j.*,
-       (SELECT count(*)::int FROM journal_lines jl WHERE jl.journal_id = j.id) AS line_count
+       (SELECT count(*)::int FROM journal_lines jl WHERE jl.journal_id = j.id) AS line_count,
+       (SELECT i.invoice_number
+          FROM journal_lines jl JOIN esker_invoices i ON i.id = jl.invoice_id
+         WHERE jl.journal_id = j.id
+         ORDER BY i.invoice_number LIMIT 1) AS invoice_number,
+       (SELECT i.vendor_name
+          FROM journal_lines jl JOIN esker_invoices i ON i.id = jl.invoice_id
+         WHERE jl.journal_id = j.id
+         ORDER BY i.invoice_number LIMIT 1) AS vendor_name
      FROM journals j ORDER BY j.created_at DESC`,
   );
   return rows.map((row) => ({ ...row, total_amount: Number(row.total_amount), actual_amount: row.actual_amount === null ? null : Number(row.actual_amount) }));
@@ -74,7 +122,24 @@ export async function getJournal(id: string) {
     [id],
   );
   if (!rows[0]) throw new HttpError(404, "Journal not found.");
-  return { ...rows[0], total_amount: Number(rows[0].total_amount), actual_amount: rows[0].actual_amount === null ? null : Number(rows[0].actual_amount), variance: rows[0].actual_amount === null ? null : Number(rows[0].actual_amount) - Number(rows[0].total_amount) };
+  const row = rows[0];
+  const lines = (row.lines ?? []) as Array<{ invoiceNumber?: string }>;
+  const linkedDocuments = {
+    invoiceNumber: lines[0]?.invoiceNumber ?? null,
+    accrualDocument: row.document_number ?? null,
+    apInvoiceDocument: row.ap_invoice_document_number ?? null,
+    reversalDocument: row.reversal_document_number ?? null,
+    reversalDate: row.reversal_date ?? null,
+    reversalReason: row.reversal_reason ?? defaultReversalReason(),
+    reversalStatus: row.reversal_status ?? "Scheduled",
+  };
+  return {
+    ...row,
+    total_amount: Number(row.total_amount),
+    actual_amount: row.actual_amount === null ? null : Number(row.actual_amount),
+    variance: row.actual_amount === null ? null : Number(row.actual_amount) - Number(row.total_amount),
+    linkedDocuments,
+  };
 }
 
 export async function approveJournal(id: string, body: { user?: string; decision?: string; comment?: string }) {
@@ -142,6 +207,146 @@ export async function addEvidence(id: string, body: { user?: string; reference?:
     await finish(client, error);
     throw error;
   }
+}
+
+export async function updateReversalConfig(id: string, body: {
+  user?: string;
+  reversal_date?: unknown;
+  reversal_reason?: unknown;
+}) {
+  const reversalDate = typeof body.reversal_date === "string" ? body.reversal_date.trim() : "";
+  const reversalReason = typeof body.reversal_reason === "string" ? body.reversal_reason.trim() : "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(reversalDate)) {
+    throw new HttpError(400, "A valid reversal_date (YYYY-MM-DD) is required.");
+  }
+  const client = await begin();
+  try {
+    const { rows } = await client.query("SELECT * FROM journals WHERE id = $1 FOR UPDATE", [id]);
+    if (!rows[0]) throw new HttpError(404, "Journal not found.");
+    const journal = rows[0];
+    // "Pending Approval" in the requirement maps to Draft/Returned in this
+    // schema; approved and posted journals are locked.
+    if (!["Draft", "Returned"].includes(journal.status)) {
+      throw new HttpError(400, "Reversal configuration is locked after approval.");
+    }
+    const reason = reversalReason || journal.reversal_reason || defaultReversalReason();
+    if (!REVERSAL_REASON_CODES.includes(reason as (typeof REVERSAL_REASON_CODES)[number])) {
+      throw new HttpError(400, "reversal_reason must be one of 01, 02, 03, 04 or 05.");
+    }
+    const postingDate = (journal.posting_date as string | null) ?? lastDayOfMonth(journal.period);
+    if (reversalDate <= postingDate) {
+      throw new HttpError(400, "Reversal date must be after the posting date.");
+    }
+    const intendedReversalPeriod = periodOf(reversalDate);
+    await client.query(
+      `UPDATE journals
+       SET reversal_date = $2,
+           reversal_reason = $3,
+           intended_reversal_period = $4,
+           posting_date = COALESCE(posting_date, $5)
+       WHERE id = $1`,
+      [id, reversalDate, reason, intendedReversalPeriod, postingDate],
+    );
+    await writeAudit(userFrom(body.user), "Reversal configuration updated", "journal", id, {
+      reversalDate,
+      reversalReason: reason,
+      intendedReversalPeriod,
+      originalAccrualDocument: journal.document_number,
+      invoiceNumber: await journalInvoiceNumber(client, id),
+      companyCode: journal.company_code,
+    }, client);
+    await finish(client);
+    return getJournal(id);
+  } catch (error) {
+    await finish(client, error);
+    throw error;
+  }
+}
+
+const linkedItemFields = [
+  "AccountingDocument",
+  "AccountingDocumentItem",
+  "CompanyCode",
+  "FiscalYear",
+  "GLAccount",
+  "AmountInTransactionCurrency",
+  "TransactionCurrency",
+  "DebitCreditCode",
+  "DocumentItemText",
+  "PostingDate",
+  "CostCenter",
+  "DocumentReferenceID",
+  "ReferenceDocument",
+  "AccountingDocumentType",
+  "DocumentHeaderText",
+];
+
+function curateLinkedItem(row: Record<string, unknown>): Record<string, unknown> {
+  const curated: Record<string, unknown> = {};
+  for (const field of linkedItemFields) {
+    if (row[field] !== undefined && row[field] !== null) curated[field] = row[field];
+  }
+  if (Object.keys(curated).length === 0) {
+    for (const [key, value] of Object.entries(row)) {
+      if (key === "__metadata") continue;
+      if (value !== null && ["string", "number", "boolean"].includes(typeof value)) curated[key] = value;
+    }
+  }
+  return curated;
+}
+
+/**
+ * FR-55 C: full accrual -> AP invoice -> reversal chain for one journal, with
+ * the SAP line items of the AP invoice and reversal documents when present.
+ */
+export async function getLinkedDocuments(id: string) {
+  const journal = await getJournal(id);
+  const baseFiscalYear = String(journal.posting_date ?? `${journal.period}-01`).slice(0, 4);
+  const apCompany = (journal.ap_invoice_company_code as string | null) ?? journal.company_code;
+  const apFiscalYear = (journal.ap_invoice_fiscal_year as string | null) ?? baseFiscalYear;
+  const reversalFiscalYear = String(
+    journal.reversal_date ?? `${journal.intended_reversal_period ?? journal.period}-01`,
+  ).slice(0, 4);
+
+  const loadItems = async (documentNumber: string | null, companyCode: string, fiscalYear: string) => {
+    if (!documentNumber) return { items: [], error: null as string | null };
+    try {
+      const raw = await fetchJournalEntryItemBasic(documentNumber, companyCode, fiscalYear);
+      return { items: parseODataRows(raw).slice(0, 50).map(curateLinkedItem), error: null as string | null };
+    } catch (error) {
+      return { items: [], error: error instanceof Error ? error.message : "SAP line items could not be read." };
+    }
+  };
+
+  const [apItems, reversalItems] = await Promise.all([
+    loadItems(journal.ap_invoice_document_number as string | null, apCompany, apFiscalYear),
+    loadItems(journal.reversal_document_number as string | null, journal.company_code, reversalFiscalYear),
+  ]);
+
+  return {
+    journalId: journal.id,
+    companyCode: journal.company_code,
+    invoiceNumber: journal.linkedDocuments.invoiceNumber,
+    accrualDocument: journal.document_number,
+    apInvoiceDocument: journal.ap_invoice_document_number,
+    reversalDocument: journal.reversal_document_number,
+    reversalDate: journal.reversal_date,
+    reversalReason: journal.reversal_reason,
+    reversalStatus: journal.reversal_status,
+    intendedReversalPeriod: journal.intended_reversal_period,
+    reversalPeriod: journal.reversal_period,
+    reversalError: journal.reversal_error,
+    apInvoicePostedAt: journal.ap_invoice_posted_at,
+    apInvoiceCompanyCode: apCompany,
+    apInvoiceFiscalYear: apFiscalYear,
+    postingDate: journal.posting_date,
+    sapDocumentNumber: journal.document_number,
+    apInvoiceItems: apItems.items,
+    apInvoiceItemsError: apItems.error,
+    reversalItems: reversalItems.items,
+    reversalItemsError: reversalItems.error,
+    linkedDocuments: journal.linkedDocuments,
+  };
 }
 
 export async function reverseJournal(id: string, user?: string) {

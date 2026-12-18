@@ -155,19 +155,27 @@ test("SAP_INCLUDE_TAX_CODE re-enables the Tax structure in the WSDL position", (
   }
 });
 
-test("posts into the last day of the journal period and reverses on the first of the next month", () => {
+test("posts into the last day of the journal period and sends a placeholder reversal date", () => {
   const xml = generateSoapXml("journal-1", [baseLine], "single", { period: "2026-11" });
   assert.match(xml, /<PostingDate>2026-11-30<\/PostingDate>/);
-  assert.match(xml, /<ReversalDate>2026-12-01<\/ReversalDate>/);
+  // FR-55 B2: SAP must not auto-reverse; the app reverses when the AP invoice appears.
+  assert.match(xml, /<ReversalDate>2099-12-31<\/ReversalDate>/);
+  assert.match(xml, /<ReversalReason>02<\/ReversalReason>/);
+});
+
+test("reversal reason can be configured per journal", () => {
+  const xml = generateSoapXml("journal-1", [baseLine], "single", { period: "2026-11", reversalReason: "05" });
+  assert.match(xml, /<ReversalReason>05<\/ReversalReason>/);
+  assert.match(xml, /<ReversalDate>2099-12-31<\/ReversalDate>/);
 });
 
 test("period posting dates handle short months and year rollover", () => {
   const leap = generateSoapXml("journal-1", [baseLine], "single", { period: "2028-02" });
   assert.match(leap, /<PostingDate>2028-02-29<\/PostingDate>/);
-  assert.match(leap, /<ReversalDate>2028-03-01<\/ReversalDate>/);
+  assert.match(leap, /<ReversalDate>2099-12-31<\/ReversalDate>/);
   const december = generateSoapXml("journal-1", [baseLine], "single", { period: "2026-12" });
   assert.match(december, /<PostingDate>2026-12-31<\/PostingDate>/);
-  assert.match(december, /<ReversalDate>2027-01-01<\/ReversalDate>/);
+  assert.match(december, /<ReversalDate>2099-12-31<\/ReversalDate>/);
 });
 
 test("rejects a malformed journal period", () => {

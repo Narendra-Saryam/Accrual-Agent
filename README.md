@@ -206,7 +206,7 @@ Use a valid record and request payload when testing operations that proceed beyo
 1. Review invoice lines and eligibility on the dashboard. Export the filtered table as CSV or open a line for its full details.
 2. Upload an Esker `.xlsx` workbook in the workflow's Acquire data step, validate it, and select eligible lines. A Finance confirmation is required for lines with an unconfirmed service period.
 3. Review the balanced expense debit / accrual liability credit journal and approve or return it for correction.
-4. Post the approved journal to SAP S/4HANA from the SAP posting step. The returned SAP accounting document number is stored on the journal, and the GL CSV remains available for reconciliation.
+4. Post the approved journal to SAP S/4HANA from the SAP posting step. The returned SAP accounting document number is stored on the journal, and the GL CSV remains available for reconciliation. The **Download ZFIU6010 (Excel)** action is available while the journal is approved and after it is posted. It writes the KUOK ZFIU6010 column layout (data starts in row 1, no header row): one signed debit row per journal line against the expense G/L account and one balancing credit row against the journal's accrual liability account. `PostingDate` is the last day of the journal period, `ReversalDate` is the first day of the next month, and date fields use `DD.MM.YYYY`. Profit centre (column AJ) is populated only when a journal line supplies one; WBS/order columns are left blank because the current journal model does not carry them.
 5. Record reconciliation evidence and actual values. Reversal is available in the next period only after evidence is verified.
 
 All journal and reconciliation state changes, as well as each AI prediction, are written to `audit_logs`.
@@ -222,6 +222,7 @@ All journal and reconciliation state changes, as well as each AI prediction, are
 - `POST /api/assistant/ask`
 - `POST /api/journals`, `GET /api/journals`, `PATCH /api/journals/:id/approve`
 - `POST /api/journals/:id/post` posts an approved journal to SAP S/4HANA
+- `GET /api/journals/:id/export-zfiu6010` downloads the KUOK ZFIU6010 GL-upload workbook for an approved or posted journal
 - `POST /api/journals/:id/evidence` and `POST /api/journals/:id/reverse`
 - `GET /api/audit-logs`
 - `GET /api/health`
