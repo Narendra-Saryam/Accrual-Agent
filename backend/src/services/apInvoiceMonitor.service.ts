@@ -15,15 +15,17 @@ import {
   daysSince,
   defaultReversalReason,
   isReversalPeriodDue,
+  journalReference,
   padDocumentNumber,
+  periodOf,
   selectApInvoiceCandidate,
   todayIso,
 } from "./reversalSchedule";
 import {
+  alignPlannedReversalDate,
   bodyToString,
   errorMessage,
-  fetchJournalEntryItemsByReference,
-  parseODataRows,
+  fetchRecentJournalEntries,
   postSoap,
   singleJournalPostPath,
   singleJournalSoapAction,
@@ -37,6 +39,7 @@ import {
 
 export type MonitorJournal = {
   id: string;
+  reference?: string | null;
   company_code: string;
   currency: string;
   period: string;
@@ -159,11 +162,21 @@ export async function checkPostedApInvoices(): Promise<PollResult> {
       LIMIT 100`,
   );
 
+  const recentEntriesByCompany = new Map<string, Record<string, unknown>[]>();
+  const loadRecentEntries = async (companyCode: string): Promise<Record<string, unknown>[]> => {
+    const cached = recentEntriesByCompany.get(companyCode);
+    if (cached) return cached;
+    const entries = await fetchRecentJournalEntries(companyCode, 90);
+    recentEntriesByCompany.set(companyCode, entries);
+    return entries;
+  };
+
   for (const rawJournal of rows as MonitorJournal[]) {
     const journal = rawJournal;
     result.checked += 1;
-    const invoiceNumber = journal.invoice_number?.trim();
-    if (!invoiceNumber) {
+    const invoiceNumber = journal.invoice_number?.trim() || null;
+    const reference = journalReference(journal);
+    if (!reference && !invoiceNumber) {
       result.errors += 1;
       await pool.query(
         `UPDATE journals SET sap_poll_error = $2, last_sap_poll_at = NOW() WHERE id = $1`,
@@ -173,10 +186,10 @@ export async function checkPostedApInvoices(): Promise<PollResult> {
     }
 
     try {
-      const raw = await fetchJournalEntryItemsByReference(invoiceNumber, journal.company_code);
+      const rows = await loadRecentEntries(journal.company_code);
       const match = selectApInvoiceCandidate(
-        parseODataRows(raw),
-        invoiceNumber,
+        rows,
+        { reference, invoiceNumber },
         journal.sap_document_number ?? journal.document_number,
       );
       if (!match) {
@@ -273,7 +286,6 @@ export async function checkPostedApInvoices(): Promise<PollResult> {
 // ---------------------------------------------------------------------------
 
 export async function listDueReversals(period?: string): Promise<DueReversal[]> {
-  const reference = currentPeriod();
   const targetPeriod = !period || period === "all" ? null : period;
   const { rows } = await pool.query(
     `${selectJournalWithReferences}
@@ -291,13 +303,16 @@ export async function listDueReversals(period?: string): Promise<DueReversal[]> 
   return (rows as MonitorJournal[]).map((journal) => {
     const reversalStatus = journal.reversal_status ?? "Scheduled";
     const intended = journal.intended_reversal_period ?? null;
-    const periodOpen = isReversalPeriodDue(intended, reference);
     const apPosted = Boolean(journal.ap_invoice_posted_at);
-    const canReverseNow = apPosted && reversalStatus === "Ready to Reverse" && periodOpen;
+    // Manual Reverse Now bypasses the reversal-period gate for testing; the
+    // reversal is posted in the current open period when the intended period
+    // has not arrived yet.
+    const canReverseNow = apPosted && reversalStatus === "Ready to Reverse";
     let blockReason: string | null = null;
     if (reversalStatus === "Exception") blockReason = "Exception";
+    else if (reversalStatus === "Reversed") blockReason = "Already reversed";
     else if (!apPosted) blockReason = "Awaiting AP invoice";
-    else if (!periodOpen) blockReason = "Period not open";
+    else if (reversalStatus !== "Ready to Reverse") blockReason = "Not ready to reverse";
     return {
       journalId: journal.id,
       invoiceNumber: journal.invoice_number ?? null,
@@ -404,8 +419,13 @@ function reversalItemsXml(journal: MonitorJournal, mode: "placeholder" | "flippe
   return items.join("\n            ");
 }
 
-function buildReversalSoapXml(journal: MonitorJournal, mode: "placeholder" | "flipped"): string {
-  const originalDocument = journal.document_number ?? journal.sap_document_number ?? "";
+function reversalPostingDate(journal: MonitorJournal, now: Date = new Date()): string {
+  const today = todayIso(now);
+  return journal.reversal_date && journal.reversal_date <= today ? journal.reversal_date : today;
+}
+
+function buildReversalSoapXml(journal: MonitorJournal, mode: "reference" | "placeholder" | "flipped"): string {
+  const originalDocument = padDocumentNumber(String(journal.document_number ?? journal.sap_document_number ?? "").trim());
   if (!originalDocument) throw new HttpError(400, "The journal has no SAP accrual document to reverse.");
   const invoiceNumber = journal.invoice_number ?? "";
   const originalHeader = `AP Accruals ${invoiceNumber}`.slice(0, 25);
@@ -414,11 +434,16 @@ function buildReversalSoapXml(journal: MonitorJournal, mode: "placeholder" | "fl
   const now = new Date();
   const creationDateTime = now.toISOString().replace(/\.\d{3}Z$/, "Z");
   const messageId = `REV-${originalDocument}-${now.getTime()}`.slice(0, 35);
-  const today = todayIso(now);
-  const postingDate = journal.reversal_date && journal.reversal_date >= today ? journal.reversal_date : today;
+  // Never post into a future period; a manual reversal whose intended period
+  // has not arrived yet posts today (the current open period).
+  const postingDate = reversalPostingDate(journal, now);
   const documentDate = journal.posting_date ?? `${journal.period}-01`;
   const reversalReason = journal.reversal_reason?.trim() || defaultReversalReason();
-  const items = reversalItemsXml(journal, mode);
+  const fiscalYear = String(documentDate).slice(0, 4);
+  // SAP identifies the document to reverse by AccountingDocument + CompanyCode
+  // + FiscalYear (e.g. 0100000013EA412026), not just the document number.
+  const reversalReference = `${originalDocument}${journal.company_code}${fiscalYear}`;
+  const items = mode === "reference" ? "" : reversalItemsXml(journal, mode);
 
   const journalEntry = `<JournalEntry>
           <OriginalReferenceDocumentType>BKPFF</OriginalReferenceDocumentType>
@@ -427,7 +452,7 @@ function buildReversalSoapXml(journal: MonitorJournal, mode: "placeholder" | "fl
           <DocumentReferenceID>${esc(invoiceNumber)}</DocumentReferenceID>
           <DocumentHeaderText>${esc(headerText)}</DocumentHeaderText>
           <ReversalReason>${esc(reversalReason)}</ReversalReason>
-          <ReversalReferenceDocument>${esc(originalDocument)}</ReversalReferenceDocument>
+          <ReversalReferenceDocument>${esc(reversalReference)}</ReversalReferenceDocument>
           <CreatedByUser>${esc(postingUser)}</CreatedByUser>
           <CompanyCode>${esc(journal.company_code)}</CompanyCode>
           <DocumentDate>${esc(documentDate)}</DocumentDate>
@@ -523,7 +548,28 @@ export async function reverseAccrualInSap(journalOrId: MonitorJournal | string):
     throw new HttpError(409, "This journal has already been reversed in SAP.");
   }
 
-  let outcome = await sendReversalRequest(buildReversalSoapXml(journal, "placeholder"));
+  // Documents posted by 1.0.9 carry a far-future planned reversal date which
+  // makes SAP reject manual reversals (F5 603). Move that placeholder to the
+  // manual reversal posting date before sending the reversal request.
+  const postingDate = reversalPostingDate(journal);
+  const fiscalYear = String(journal.posting_date ?? `${journal.period}-01`).slice(0, 4);
+  try {
+    const aligned = await alignPlannedReversalDate(
+      journal.company_code,
+      fiscalYear,
+      journal.document_number,
+      postingDate,
+    );
+    if (aligned.aligned) {
+      console.log(`[reversal] moved planned reversal date ${aligned.previous} -> ${postingDate} on ${journal.document_number} before manual reversal`);
+    }
+  } catch (error) {
+    console.warn(`[reversal] could not align planned reversal date for ${journal.document_number}: ${errorMessage(error)}`);
+  }
+
+  // SAP reverses the referenced accrual from the header alone; items are only
+  // a fallback for SAP variants that require an explicit balanced entry.
+  let outcome = await sendReversalRequest(buildReversalSoapXml(journal, "reference"));
   if (!outcome.success && looksLikeItemsRequired(outcome.errors)) {
     outcome = await sendReversalRequest(buildReversalSoapXml(journal, "flipped"));
   }
@@ -533,17 +579,18 @@ export async function reverseAccrualInSap(journalOrId: MonitorJournal | string):
     const sapMessage = outcome.severity === 1
       ? "SAP posted the reversal with warnings."
       : "SAP reversal document posted.";
+    const reversalPeriod = periodOf(postingDate);
     await pool.query(
       `UPDATE journals
           SET reversal_document_number = $2,
               reversed_at = NOW(),
               reversed_by = $3,
-              reversal_period = COALESCE(intended_reversal_period, reversal_period),
+              reversal_period = $4,
               reversal_status = 'Reversed',
               reversal_error = NULL,
               status = 'Reversed'
         WHERE id = $1`,
-      [journal.id, reversalDocumentNumber, process.env.SAP_POSTING_USER || "MARK9-BATCH"],
+      [journal.id, reversalDocumentNumber, process.env.SAP_POSTING_USER || "MARK9-BATCH", reversalPeriod],
     );
     journal.reversal_document_number = reversalDocumentNumber;
     journal.reversal_status = "Reversed";

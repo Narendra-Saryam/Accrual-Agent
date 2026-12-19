@@ -115,7 +115,6 @@ export async function postJournalToSap(id: string, user?: string): Promise<SapPo
   // opens the posting periods finance has released.
   const xmlPayload = generateSoapXml(id, invoiceLines, shape, {
     period: journal.period,
-    reversalReason: journal.reversal_reason ?? undefined,
   });
   // The .../journalentrycreaterequestconfi/... endpoint is the working one: its
   // WSDL declares JournalEntryBulkCreateRequest as the input message, while the

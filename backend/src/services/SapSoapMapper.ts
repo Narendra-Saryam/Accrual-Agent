@@ -1,13 +1,4 @@
-import { defaultReversalReason } from "./reversalSchedule";
-
 type InvoiceLine = Record<string, unknown>;
-
-/**
- * ReversalDate is a placeholder. Real reversal is fired by apInvoiceMonitor when
- * the AP invoice is detected (FR-55 B2). A far-future date stops SAP from
- * auto-reversing the accrual on the first day of the next period.
- */
-export const PLACEHOLDER_REVERSAL_DATE = "2099-12-31";
 
 function value(line: InvoiceLine, ...keys: string[]): string {
   for (const key of keys) {
@@ -127,7 +118,7 @@ export function generateSoapXml(
   invoiceId: string,
   invoiceLines: any[],
   shape: SapMessageShape = resolveMessageShape(),
-  options: { period?: string; reversalReason?: string } = {},
+  options: { period?: string } = {},
 ): string {
   if (!Array.isArray(invoiceLines) || invoiceLines.length === 0) {
     throw new Error("At least one invoice line is required to generate the SAP payload.");
@@ -155,10 +146,10 @@ export function generateSoapXml(
   const currency = value(first, "currency") || "SGD";
   const period = options.period?.trim();
   const postingDate = period ? lastDayOfMonth(period) : today();
-  // ReversalDate is a placeholder. Real reversal is fired by apInvoiceMonitor when
-  // the AP invoice is detected (FR-55 B2).
-  const reversalDate = PLACEHOLDER_REVERSAL_DATE;
-  const reversalReason = options.reversalReason?.trim() || defaultReversalReason();
+  // FR-55 B2: do NOT send ReversalReason/ReversalDate. Setting a planned
+  // reversal date makes SAP block any later manual reversal ("Document is
+  // marked for reversal on ..."). The app posts the reversal itself when the
+  // matching AP invoice is detected.
   const creationDateTime = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
   const postingUser = (process.env.SAP_POSTING_USER ?? "MARK9-BATCH").trim().slice(0, 12) || "MARK9-BATCH";
   const messageId = `ACCR-${invoiceNumber}`.slice(0, 35);
@@ -187,8 +178,6 @@ export function generateSoapXml(
           <AccountingDocumentType>SA</AccountingDocumentType>
           <DocumentReferenceID>${xml(invoiceNumber)}</DocumentReferenceID>
           <DocumentHeaderText>${xml(headerText)}</DocumentHeaderText>
-          <ReversalReason>${xml(reversalReason)}</ReversalReason>
-          <ReversalDate>${xml(reversalDate)}</ReversalDate>
           <CreatedByUser>${xml(postingUser)}</CreatedByUser>
           <CompanyCode>${xml(companyCode)}</CompanyCode>
           <DocumentDate>${xml(invoiceDate)}</DocumentDate>

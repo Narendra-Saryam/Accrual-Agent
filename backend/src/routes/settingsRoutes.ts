@@ -1,4 +1,12 @@
 import { Router } from "express";
+import { asyncHandler } from "../types";
+import {
+  defaultTaxCountry,
+  lookupGlAccount,
+  lookupVendors,
+  postTestApInvoice,
+  supportedTaxCodes,
+} from "../services/apInvoiceTest.service";
 import {
   bulkJournalPostPath,
   bulkJournalSoapAction,
@@ -92,5 +100,28 @@ router.get("/read/gl-items", async (req, res) => {
     sendSapError(res, error);
   }
 });
+
+// Demo/QA AP invoice utilities. These are protected by the /api XSUAA
+// middleware in app.ts, like the rest of the settings routes.
+router.get("/ap-invoice/vendors", asyncHandler(async (req, res) => {
+  const companyCode = typeof req.query.companyCode === "string" ? req.query.companyCode : undefined;
+  res.json(await lookupVendors(companyCode));
+}));
+
+router.get("/ap-invoice/gl-lookup", asyncHandler(async (req, res) => {
+  const companyCode = typeof req.query.companyCode === "string" ? req.query.companyCode.trim() : "";
+  const glAccount = typeof req.query.glAccount === "string" ? req.query.glAccount.trim() : "";
+  res.json(await lookupGlAccount(companyCode, glAccount));
+}));
+
+router.get("/ap-invoice/tax-codes", asyncHandler(async (req, res) => {
+  const country = typeof req.query.country === "string" ? req.query.country : undefined;
+  const companyCode = typeof req.query.companyCode === "string" ? req.query.companyCode : undefined;
+  res.json(supportedTaxCodes(country || (companyCode ? defaultTaxCountry(companyCode) : undefined)));
+}));
+
+router.post("/ap-invoice/post-test", asyncHandler(async (req, res) => {
+  res.json(await postTestApInvoice(req.body ?? {}));
+}));
 
 export default router;

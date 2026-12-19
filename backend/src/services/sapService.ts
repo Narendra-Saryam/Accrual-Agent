@@ -8,7 +8,7 @@ const destinationUrlOverride = process.env.SAP_S4_URL?.trim();
 
 let resolvedDestination: Promise<HttpDestination> | undefined;
 
-async function sapDestination(): Promise<HttpDestination | { destinationName: string }> {
+export async function sapDestination(): Promise<HttpDestination | { destinationName: string }> {
   if (!destinationUrlOverride) {
     return { destinationName };
   }
@@ -204,32 +204,121 @@ export function parseODataRows(raw: string): Record<string, unknown>[] {
 }
 
 /**
- * FR-55 A: find accounting documents that reference one AP invoice number.
+ * FR-55 A (1.0.10): fetch recent accounting document headers for a company.
  *
  * `DocumentReferenceID` is a header field on Manage Journal Entries
- * (`C_ManageJournalEntryTP`). The basic item entity does not expose it and the
- * UI item entity only reaches it through `to_Header`, so query the header
- * entity set first and fall back to the item navigation filter.
+ * (`C_ManageJournalEntryTP`). SAP's OData filter on that field is
+ * case-sensitive, so we only filter by company and posting date and compare
+ * the reference in Node instead.
  */
-export async function fetchJournalEntryItemsByReference(invoiceNumber: string, companyCode: string): Promise<string> {
+export async function fetchRecentJournalEntries(
+  companyCode: string,
+  days = 90,
+  now: Date = new Date(),
+): Promise<Record<string, unknown>[]> {
+  const since = new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
   const conditions = [
-    `DocumentReferenceID eq ${odataLiteral(invoiceNumber)}`,
     `CompanyCode eq ${odataLiteral(companyCode)}`,
+    `PostingDate ge datetime'${since}T00:00:00'`,
   ];
-  const select = "$select=AccountingDocument,CompanyCode,FiscalYear,PostingDate,DocumentReferenceID,AccountingDocumentType&$top=10&$format=json";
-  try {
-    return await requestOData(`${journalEntriesODataPath}?$filter=${odataFilter(conditions)}&${select}`);
-  } catch (error) {
-    const status = odataStatus(error);
-    if (status !== 403 && status !== 404) throw error;
-    const navConditions = [
-      `to_Header/DocumentReferenceID eq ${odataLiteral(invoiceNumber)}`,
-      `CompanyCode eq ${odataLiteral(companyCode)}`,
-    ];
-    return requestOData(
-      `${journalItemsODataPath}?$filter=${odataFilter(navConditions)}&$select=AccountingDocument,CompanyCode,FiscalYear,PostingDate,AccountingDocumentType&$top=10&$format=json`,
-    );
+  const pageSize = 500;
+  const rows: Record<string, unknown>[] = [];
+  for (let skip = 0; skip < 5000; skip += pageSize) {
+    const query = [
+      `$filter=${odataFilter(conditions)}`,
+      "$select=AccountingDocument,CompanyCode,FiscalYear,PostingDate,DocumentReferenceID,AccountingDocumentType,OriginalReferenceDocument",
+      `$orderby=${encodeURIComponent("PostingDate desc")}`,
+      `$top=${pageSize}`,
+      `$skip=${skip}`,
+      "$format=json",
+    ].join("&");
+    const page = parseODataRows(await requestOData(`${journalEntriesODataPath}?${query}`));
+    rows.push(...page);
+    if (page.length < pageSize) break;
   }
+  return rows;
+}
+
+function odataDocumentKey(documentNumber: string): string {
+  const trimmed = documentNumber.trim();
+  return /^\d+$/.test(trimmed) ? trimmed.replace(/^0+/, "") || "0" : trimmed;
+}
+
+function odataDateToIsoDate(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const match = /\/Date\((-?\d+)(?:[+-]\d+)?\)\//.exec(value);
+  if (match) return new Date(Number(match[1])).toISOString().slice(0, 10);
+  const datePart = value.trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(datePart) ? datePart : null;
+}
+
+function isoDateToODataDate(isoDate: string): string {
+  const time = Date.parse(`${isoDate}T00:00:00Z`);
+  if (Number.isNaN(time)) throw new Error(`Invalid planned reversal date: ${isoDate}`);
+  return `/Date(${time})/`;
+}
+
+/**
+ * Reads the header fields of one accounting document needed before reversing.
+ * SAP OData returns document numbers without leading zeros, so the key is
+ * normalized before filtering.
+ */
+export async function fetchJournalEntryHeader(
+  companyCode: string,
+  fiscalYear: string,
+  documentNumber: string,
+): Promise<Record<string, unknown> | undefined> {
+  const conditions = [
+    `CompanyCode eq ${odataLiteral(companyCode)}`,
+    `FiscalYear eq ${odataLiteral(fiscalYear)}`,
+    `AccountingDocument eq ${odataLiteral(odataDocumentKey(documentNumber))}`,
+  ];
+  const query = [
+    `$filter=${odataFilter(conditions)}`,
+    "$select=AccountingDocument,PlannedReversalDate,IsReversal,IsReversed,AccountingDocumentIsReversible",
+    "$top=1",
+    "$format=json",
+  ].join("&");
+  const rows = parseODataRows(await requestOData(`${journalEntriesODataPath}?${query}`));
+  return rows[0];
+}
+
+/**
+ * 1.0.10: documents posted with a far-future planned reversal date (1.0.9)
+ * cannot be reversed manually: SAP rejects FB08/SOAP with F5 603 "Document is
+ * marked for reversal on ...". Move the planned reversal date to the manual
+ * reversal posting date so SAP accepts the reversal and clears the flag.
+ */
+export async function alignPlannedReversalDate(
+  companyCode: string,
+  fiscalYear: string,
+  documentNumber: string,
+  postingDate: string,
+): Promise<{ aligned: boolean; previous: string | null }> {
+  const header = await fetchJournalEntryHeader(companyCode, fiscalYear, documentNumber);
+  const previous = odataDateToIsoDate(header?.PlannedReversalDate);
+  if (!previous || previous === postingDate) return { aligned: false, previous };
+  const key = [
+    `CompanyCode=${odataLiteral(companyCode)}`,
+    `FiscalYear=${odataLiteral(fiscalYear)}`,
+    `AccountingDocument=${odataLiteral(odataDocumentKey(documentNumber))}`,
+  ].join(",");
+  await executeHttpRequest(
+    await sapDestination(),
+    {
+      method: "PATCH",
+      url: `${journalEntriesODataPath}(${key})`,
+      data: { PlannedReversalDate: isoDateToODataDate(postingDate) },
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "If-Match": "*",
+        "X-Requested-With": "XMLHttpRequest",
+      },
+    },
+    { fetchCsrfToken: true },
+  );
+  return { aligned: true, previous };
 }
 
 /** Reads the line items of one accounting document through the basic item API. */
@@ -246,7 +335,9 @@ export async function fetchJournalEntryItemBasic(
     return await requestOData(`${journalEntryItemBasicPath}?${query}`);
   } catch (error) {
     const status = odataStatus(error);
-    if (status !== 403 && status !== 404) throw error;
+    // DEV's A_JournalEntryItemBasicType does not expose AccountingDocument
+    // (SAP answers 400), so fall back to the Manage Journal Entries items.
+    if (status !== 400 && status !== 403 && status !== 404) throw error;
     if (!companyCode || !fiscalYear) throw error;
     return fetchJournalItems(companyCode, fiscalYear, documentNumber);
   }

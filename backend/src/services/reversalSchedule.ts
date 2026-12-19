@@ -109,27 +109,48 @@ export function padDocumentNumber(value: string): string {
   return /^\d+$/.test(value) ? value.padStart(10, "0") : value;
 }
 
+export function journalReference(journal: { id: string; reference?: string | null }): string | null {
+  const explicit = journal.reference?.trim();
+  if (explicit) return explicit;
+  return journal.id ? `JRN-${journal.id.slice(0, 8)}` : null;
+}
+
+export type ApInvoiceMatchKeys =
+  | string
+  | {
+      reference?: string | null;
+      invoiceNumber?: string | null;
+    };
+
 /**
- * FR-55 A: pick the posted AP invoice document matching an accrual invoice.
+ * FR-55 A (1.0.10): pick the posted AP invoice document matching an accrual.
  *
- * Matches `DocumentReferenceID` (where SAP stores vendor invoice references) and
- * skips the original accrual document (plus any type SA G/L document) so the
- * accrual never detects itself as its own AP invoice.
+ * `DocumentReferenceID` is compared case-insensitively in Node because SAP's
+ * OData filter is case-sensitive. The journal reference (`JRN-<id8>`) is used
+ * first, falling back to the legacy invoice number only when no reference is
+ * available. The original accrual document and type SA G/L documents are
+ * skipped so the accrual never detects itself as its own AP invoice.
  */
 export function selectApInvoiceCandidate(
   rows: Record<string, unknown>[],
-  invoiceNumber: string,
+  match: ApInvoiceMatchKeys,
   originalDocument: unknown,
 ): Record<string, unknown> | undefined {
   const original = normalizeDocumentNumber(originalDocument);
-  const needle = invoiceNumber.trim().toLowerCase();
+  const rawKey = typeof match === "string"
+    ? match
+    : match.reference?.trim()
+      ? match.reference
+      : match.invoiceNumber;
+  const needle = String(rawKey ?? "").trim().toUpperCase();
+  if (!needle) return undefined;
   return rows.find((row) => {
     const documentNumber = String(row.AccountingDocument ?? "").trim();
     if (!documentNumber) return false;
-    if (normalizeDocumentNumber(documentNumber) === original) return false;
+    if (original && normalizeDocumentNumber(documentNumber) === original) return false;
     if (String(row.AccountingDocumentType ?? "").trim().toUpperCase() === "SA") return false;
-    const reference = row.DocumentReferenceID;
-    if (reference === undefined || reference === null || String(reference).trim() === "") return true;
-    return String(reference).trim().toLowerCase() === needle;
+    const reference = String(row.DocumentReferenceID ?? "").trim().toUpperCase();
+    if (!reference) return false;
+    return reference === needle;
   });
 }

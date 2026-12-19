@@ -62,6 +62,7 @@ export type JournalLine = {
   invoiceId: string;
   invoiceNumber: string;
   vendorName: string;
+  vendorNumber?: string | null;
   glAccount: string;
   glDescription: string;
   amount: number;
@@ -152,6 +153,7 @@ export type LinkedDocumentsResponse = LinkedDocuments & {
   companyCode: string;
   intendedReversalPeriod: string | null;
   reversalPeriod: string | null;
+  reversalFiscalYear: string;
   reversalError: string | null;
   apInvoicePostedAt: string | null;
   apInvoiceCompanyCode: string;
@@ -343,3 +345,78 @@ export type TermContractResult = {
   created?: number;
   warnings?: string[];
 };
+
+export type ApVendor = {
+  supplierId: string;
+  name: string;
+  country: string;
+};
+
+export type ApVendorLookup = {
+  vendors: ApVendor[];
+  fallback: boolean;
+  warning: string | null;
+};
+
+export type ApGlLookup = {
+  glAccount: string;
+  description: string;
+  accountType: string;
+  costCenterRequired: boolean;
+  warning: string | null;
+};
+
+export type ApTaxCode = {
+  code: string;
+  description: string;
+  rate: number;
+  country: "SG" | "UAE";
+  baseFactor: number;
+  reverseCharge: boolean;
+  disallowed: boolean;
+};
+
+export type TestApInvoiceLine = {
+  glAccount: string;
+  amount: number;
+  costCenter: string;
+  taxCode: string;
+  text: string;
+};
+
+export type TestApInvoicePayload = {
+  journalId: string;
+  companyCode: string;
+  supplier: string;
+  reference: string;
+  documentDate: string;
+  postingDate: string;
+  currency: string;
+  grossAmount: number;
+  headerText: string;
+  taxHandling: "gross" | "net";
+  lines: Array<{
+    glAccount: string;
+    amount: number;
+    costCenter?: string | null;
+    taxCode?: string | null;
+    text?: string | null;
+  }>;
+};
+
+export type TestApInvoiceResult =
+  | {
+      success: true;
+      apInvoiceDocumentNumber: string;
+      supplierInvoiceDocumentNumber?: string;
+      sapMessage: string;
+      methodUsed: "odata" | "soap";
+      rawResponse: string;
+    }
+  | {
+      success: false;
+      errors: string[];
+      rawResponse?: string;
+    };
+
+

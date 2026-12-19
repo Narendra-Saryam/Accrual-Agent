@@ -1,6 +1,6 @@
 _schema-version: "3.3"
 ID: kuok-accrual-app
-version: 1.0.9
+version: 1.0.11
 description: KUOK Accrual with XSUAA authentication and authorization
 
 modules:

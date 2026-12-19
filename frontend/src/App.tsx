@@ -6,6 +6,8 @@ import { Link, NavLink, Route, Routes, useLocation, useNavigate } from "react-ro
 import { api } from "./api";
 import { buildODataView, type ODataCard } from "./odata";
 import type {
+  ApTaxCode,
+  ApVendor,
   AuditLog,
   DueReversal,
   EditableInvoiceFields,
@@ -15,6 +17,7 @@ import type {
   Prediction,
   TermContractRecommendation,
   TermContractResult,
+  TestApInvoiceResult,
   ValidationResult,
 } from "./types";
 
@@ -1726,7 +1729,7 @@ function LinkedDocumentModal({ journalId, fallback, onClose }: { journalId: stri
   const reversalReason = docs?.reversalReason ?? fallback.reversalReason;
   const reversalError = docs?.reversalError ?? fallback.reversalError;
   const postingYear = String(postingDate ?? `${fallback.intendedReversalPeriod ?? "2026"}-01`).slice(0, 4);
-  const reversalYear = String(reversalDate ?? `${fallback.intendedReversalPeriod ?? postingYear}-01`).slice(0, 4);
+  const reversalYear = docs?.reversalFiscalYear ?? String(docs?.reversalPeriod ?? reversalDate ?? `${fallback.intendedReversalPeriod ?? postingYear}-01`).slice(0, 4);
   const apCompanyCode = docs?.apInvoiceCompanyCode ?? companyCode;
   const apFiscalYear = docs?.apInvoiceFiscalYear ?? postingYear;
 
@@ -1819,6 +1822,8 @@ function ReversalCenter() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [toast, setToast] = useState("");
+  const [polling, setPolling] = useState(false);
   const [busy, setBusy] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [periodFilter, setPeriodFilter] = useState<"this-month" | "next-month" | "all">("all");
@@ -1844,6 +1849,35 @@ function ReversalCenter() {
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(""), 7000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const lastPollAt = useMemo(() => {
+    const times = journals
+      .map((journal) => (journal.last_sap_poll_at ? new Date(journal.last_sap_poll_at).getTime() : Number.NaN))
+      .filter((time) => Number.isFinite(time));
+    return times.length ? new Date(Math.max(...times)).toISOString() : null;
+  }, [journals]);
+
+  const pollNow = async () => {
+    if (polling) return;
+    setError("");
+    setMessage("");
+    setPolling(true);
+    try {
+      const result = await api.pollReversals();
+      setToast(`Checked ${result.checked} journals, detected ${result.detected} AP invoices`);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to poll SAP for AP invoices.");
+    } finally {
+      setPolling(false);
+    }
+  };
 
   const allRows = useMemo(() => {
     const openRows = due.map(dueToRow);
@@ -1901,6 +1935,7 @@ function ReversalCenter() {
     <PageTitle eyebrow="MONITORING / CONTROLS" title="Reversal Center" description="Track accruals scheduled for reversal and post the reversal once the matching AP invoice is detected in SAP." />
     {error && <ErrorBanner message={error} onClose={() => setError("")} />}
     {message && <div className="success-banner" role="status">✓ {message}</div>}
+    {toast && <div className="toast toast-success" role="status"><span>{"\u2713"}</span>{toast}</div>}
     <div className="reversal-kpi-strip">
       <div className="reversal-kpi reversal-kpi-scheduled"><span>Scheduled</span><b>{kpi.scheduled}</b></div>
       <div className="reversal-kpi reversal-kpi-ready"><span>Ready to Reverse</span><b>{kpi.ready}</b></div>
@@ -1912,21 +1947,29 @@ function ReversalCenter() {
         <div><h2>Accruals due for reversal</h2><p>Rows highlight Scheduled (amber), Ready to Reverse (green) and Exception (red). Select a row to view its linked-document chain.</p></div>
       </div>
       <div className="reversal-toolbar">
-        <div className="filters">
-          <select aria-label="Status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
-            <option value="all">All statuses</option>
-            <option value="Scheduled">Scheduled</option>
-            <option value="Ready to Reverse">Ready to Reverse</option>
-            <option value="Reversed">Reversed</option>
-            <option value="Exception">Exception</option>
-          </select>
-          <select aria-label="Period" value={periodFilter} onChange={(event) => setPeriodFilter(event.target.value as "this-month" | "next-month" | "all")}>
-            <option value="this-month">This month</option>
-            <option value="next-month">Next month</option>
-            <option value="all">All open</option>
-          </select>
+        <div className="reversal-toolbar-group">
+          <div className="filters">
+            <select aria-label="Status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+              <option value="all">All statuses</option>
+              <option value="Scheduled">Scheduled</option>
+              <option value="Ready to Reverse">Ready to Reverse</option>
+              <option value="Reversed">Reversed</option>
+              <option value="Exception">Exception</option>
+            </select>
+            <select aria-label="Period" value={periodFilter} onChange={(event) => setPeriodFilter(event.target.value as "this-month" | "next-month" | "all")}>
+              <option value="this-month">This month</option>
+              <option value="next-month">Next month</option>
+              <option value="all">All open</option>
+            </select>
+          </div>
+          <button type="button" className="button button-primary button-compact" disabled={polling} onClick={() => void pollNow()}>
+            {polling ? <><span className="button-spinner" /> Polling SAP…</> : <><Icon name="search" /> Poll SAP Now</>}
+          </button>
         </div>
-        {journalFilter && <button type="button" className="button button-outline button-compact" onClick={() => setJournalFilter(null)}>Filtered to journal {journalFilter.slice(0, 8)} · Show all</button>}
+        <div className="reversal-toolbar-group">
+          {lastPollAt && <span className="reversal-last-poll">Last poll: {new Date(lastPollAt).toLocaleString("en-SG")}</span>}
+          {journalFilter && <button type="button" className="button button-outline button-compact" onClick={() => setJournalFilter(null)}>Filtered to journal {journalFilter.slice(0, 8)} · Show all</button>}
+        </div>
       </div>
       <div className="table-wrap">
         <table className="invoice-table reversal-table">
@@ -2123,6 +2166,410 @@ function ODataRecordCard({ card, error }: { card: ODataCard; error: boolean }) {
   </article>;
 }
 
+type ApTestLineForm = {
+  glAccount: string;
+  description: string;
+  costCenter: string;
+  taxCode: string;
+  amount: string;
+  text: string;
+  costCenterRequired?: boolean;
+  lookupWarning?: string | null;
+};
+
+type ApTestFormState = {
+  companyCode: string;
+  supplier: string;
+  reference: string;
+  documentDate: string;
+  postingDate: string;
+  currency: string;
+  grossAmount: string;
+  headerText: string;
+  taxHandling: "gross" | "net";
+};
+
+function ApInvoiceTestCard() {
+  const [open, setOpen] = useState(false);
+  const [journals, setJournals] = useState<Journal[]>([]);
+  const [journalsLoading, setJournalsLoading] = useState(false);
+  const [journalsError, setJournalsError] = useState("");
+  const [selectedId, setSelectedId] = useState("");
+  const [journal, setJournal] = useState<Journal | null>(null);
+  const [form, setForm] = useState<ApTestFormState>({
+    companyCode: "",
+    supplier: "",
+    reference: "",
+    documentDate: "",
+    postingDate: new Date().toISOString().slice(0, 10),
+    currency: "",
+    grossAmount: "",
+    headerText: "",
+    taxHandling: "gross",
+  });
+  const [defaultReference, setDefaultReference] = useState("");
+  const [lines, setLines] = useState<ApTestLineForm[]>([]);
+  const [taxCodes, setTaxCodes] = useState<ApTaxCode[]>([]);
+  const [vendors, setVendors] = useState<ApVendor[]>([]);
+  const [vendorWarning, setVendorWarning] = useState<string | null>(null);
+  const [vendorLoading, setVendorLoading] = useState(false);
+  const [showVendors, setShowVendors] = useState(false);
+  const [posting, setPosting] = useState(false);
+  const [polling, setPolling] = useState(false);
+  const [error, setError] = useState("");
+  const [toast, setToast] = useState("");
+  const [result, setResult] = useState<TestApInvoiceResult | null>(null);
+
+  useEffect(() => {
+    api.apTaxCodes().then(setTaxCodes).catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setJournalsLoading(true);
+    setJournalsError("");
+    api.journals("Posted")
+      .then((rows) => {
+        if (cancelled) return;
+        setJournals(rows.filter((row) => String(row.reversal_status ?? "Scheduled") === "Scheduled"));
+      })
+      .catch((err: Error) => { if (!cancelled) setJournalsError(err.message); })
+      .finally(() => { if (!cancelled) setJournalsLoading(false); });
+    return () => { cancelled = true; };
+  }, [open]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(""), 5000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const selectJournal = async (id: string) => {
+    setSelectedId(id);
+    setError("");
+    setResult(null);
+    setShowVendors(false);
+    setVendorWarning(null);
+    if (!id) {
+      setJournal(null);
+      setLines([]);
+      return;
+    }
+    try {
+      const full = await api.journal(id);
+      setJournal(full);
+      const reference = `JRN-${full.id.slice(0, 8)}`;
+      setDefaultReference(reference);
+      const firstLine = full.lines?.[0];
+      setForm({
+        companyCode: full.company_code,
+        supplier: firstLine?.vendorNumber ?? "",
+        reference,
+        documentDate: firstLine?.invoiceDate?.slice(0, 10) ?? full.posting_date?.slice(0, 10) ?? new Date().toISOString().slice(0, 10),
+        postingDate: new Date().toISOString().slice(0, 10),
+        currency: full.currency,
+        grossAmount: Number(full.total_amount).toFixed(2),
+        headerText: `AP INV TEST ${full.document_number ?? ""}`.trim().slice(0, 25),
+        taxHandling: "gross",
+      });
+      setLines((full.lines ?? []).map((line) => ({
+        glAccount: line.glAccount,
+        description: line.glDescription ?? "",
+        costCenter: line.costCenter ?? "",
+        taxCode: line.taxCode ?? "I0",
+        amount: Number(line.amount).toFixed(2),
+        text: line.invoiceNumber ?? line.vendorName ?? "",
+      })));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to load journal details.");
+    }
+  };
+
+  const lookupSupplier = async () => {
+    setVendorLoading(true);
+    setError("");
+    try {
+      const response = await api.apVendors(form.companyCode);
+      setVendors(response.vendors);
+      setVendorWarning(response.warning);
+      setShowVendors(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to look up suppliers.");
+      setShowVendors(false);
+    } finally {
+      setVendorLoading(false);
+    }
+  };
+
+  const lookupGl = async (index: number, value: string) => {
+    if (!value.trim() || !form.companyCode) return;
+    try {
+      const response = await api.apGlLookup(form.companyCode, value.trim());
+      setLines((current) => current.map((line, lineIndex) => lineIndex === index
+        ? {
+            ...line,
+            description: response.description || line.description,
+            costCenterRequired: response.costCenterRequired,
+            lookupWarning: response.warning,
+          }
+        : line));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "G/L lookup failed.";
+      setLines((current) => current.map((line, lineIndex) => lineIndex === index ? { ...line, lookupWarning: message } : line));
+    }
+  };
+
+  const updateLine = (index: number, patch: Partial<ApTestLineForm>) => {
+    setLines((current) => current.map((line, lineIndex) => lineIndex === index ? { ...line, ...patch } : line));
+  };
+
+  const taxCountry = /^(EA|SG)/i.test(form.companyCode) ? "SG" : "UAE";
+  const countryTaxCodes = taxCodes.filter((code) => code.country === taxCountry);
+  const primaryTaxCode = countryTaxCodes.find((code) => code.code === (lines.find((line) => line.taxCode)?.taxCode ?? ""))
+    ?? countryTaxCodes.find((code) => code.code === "I0")
+    ?? taxCodes[0];
+  const effectiveRate = primaryTaxCode ? primaryTaxCode.rate * primaryTaxCode.baseFactor : 0;
+  const lineTotal = lines.reduce((sum, line) => sum + (Number(line.amount) || 0), 0);
+  const headerGross = Number(form.grossAmount) || 0;
+  let netCalc = 0;
+  let taxCalc = 0;
+  let grossCalc = 0;
+  if (form.taxHandling === "gross") {
+    grossCalc = headerGross;
+    if (primaryTaxCode?.reverseCharge) {
+      netCalc = grossCalc;
+      taxCalc = netCalc * effectiveRate;
+    } else {
+      netCalc = grossCalc / (1 + effectiveRate);
+      taxCalc = grossCalc - netCalc;
+    }
+  } else {
+    netCalc = lineTotal;
+    taxCalc = netCalc * effectiveRate;
+    grossCalc = primaryTaxCode?.reverseCharge ? netCalc : netCalc + taxCalc;
+  }
+  const grossLinesMatch = form.taxHandling === "net" || Math.abs(lineTotal - headerGross) <= 0.01;
+  const balanceMatch = primaryTaxCode?.reverseCharge || Math.abs(netCalc + taxCalc - grossCalc) <= 0.01;
+  const balanced = lines.length > 0 && lineTotal > 0 && grossLinesMatch && balanceMatch;
+  const referenceChanged = Boolean(defaultReference && form.reference.trim() !== defaultReference);
+  const alreadyLinked = Boolean(journal?.ap_invoice_document_number || journal?.ap_invoice_posted_at || result?.success);
+  const canPost = Boolean(
+    balanced
+    && !posting
+    && !alreadyLinked
+    && form.companyCode.trim()
+    && form.supplier.trim()
+    && form.reference.trim()
+    && form.documentDate
+    && form.postingDate,
+  );
+
+  const postInvoice = async () => {
+    setPosting(true);
+    setError("");
+    setResult(null);
+    setToast("");
+    try {
+      const response = await api.postTestApInvoice({
+        journalId: journal?.id ?? selectedId,
+        companyCode: form.companyCode.trim(),
+        supplier: form.supplier.trim(),
+        reference: form.reference.trim(),
+        documentDate: form.documentDate,
+        postingDate: form.postingDate,
+        currency: form.currency.trim(),
+        grossAmount: Number(form.grossAmount),
+        headerText: form.headerText.trim().slice(0, 25),
+        taxHandling: form.taxHandling,
+        lines: lines.map((line) => ({
+          glAccount: line.glAccount.trim(),
+          amount: Number(line.amount) || 0,
+          costCenter: line.costCenter.trim() || null,
+          taxCode: line.taxCode || null,
+          text: line.text.trim() || null,
+        })),
+      });
+      setResult(response);
+      if (response.success) {
+        setJournal((current) => current ? {
+          ...current,
+          ap_invoice_document_number: response.apInvoiceDocumentNumber,
+          ap_invoice_posted_at: new Date().toISOString(),
+          reversal_status: "Ready to Reverse",
+        } : current);
+      } else {
+        setError(response.errors.join(" | "));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to post the test AP invoice.");
+    } finally {
+      setPosting(false);
+    }
+  };
+
+  const pollNow = async () => {
+    if (polling) return;
+    setPolling(true);
+    setError("");
+    try {
+      const response = await api.pollReversals();
+      setToast(`Checked ${response.checked}, detected ${response.detected}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to poll SAP.");
+    } finally {
+      setPolling(false);
+    }
+  };
+
+  return <>
+    {toast && <div className="toast" role="status"><span>✓</span>{toast}</div>}
+    <section className="table-card ap-test-card">
+      <div className="table-heading">
+        <div>
+          <h2>Post Test AP Invoice (Demo / QA Utility)</h2>
+          <p>Create a real KR vendor invoice in S/4HANA DEV so the accrual monitor can detect it and drive the reversal lifecycle.</p>
+        </div>
+        <div className="ap-test-head-actions">
+          <span className="ap-test-warn-badge">For testing accrual reversal only — not production AP posting</span>
+          <button type="button" className={`button button-outline settings-toggle ${open ? "active" : ""}`} aria-pressed={open} onClick={() => setOpen((value) => !value)}>
+            {open ? "COLLAPSE" : "OPEN"}
+          </button>
+        </div>
+      </div>
+      {open && <div className="ap-test-body">
+        <div className="ap-test-note">This posts a real KR vendor invoice in S/4HANA DEV. Do not use in production.</div>
+        {error && <ErrorBanner message={error} onClose={() => setError("")} />}
+        {journalsError && <ErrorBanner message={journalsError} onClose={() => setJournalsError("")} />}
+
+        <div className="ap-test-section">
+          <h3>Journal to test</h3>
+          <label className="settings-field">
+            <span>Posted journal (Reversal status: Scheduled)</span>
+            <select value={selectedId} disabled={journalsLoading} onChange={(event) => void selectJournal(event.target.value)}>
+              <option value="">{journalsLoading ? "Loading posted journals…" : journals.length === 0 ? "No Scheduled posted journals found" : "Select a posted journal"}</option>
+              {journals.map((item) => {
+                const reference = `JRN-${item.id.slice(0, 8)}`;
+                const period = item.intended_reversal_period ?? item.reversal_period ?? "-";
+                return <option key={item.id} value={item.id}>
+                  {`${item.document_number ?? "-"} | ${item.company_code} | ${item.vendor_name ?? "-"} | ${reference} | ${item.currency} ${Number(item.total_amount).toFixed(2)} | ${period}`}
+                </option>;
+              })}
+            </select>
+          </label>
+        </div>
+
+        {journal && <>
+          <div className="ap-test-grid">
+            <label className="settings-field"><span>Company Code</span><input value={form.companyCode} readOnly /></label>
+            <label className="settings-field">
+              <span>Supplier / Vendor</span>
+              <div className="ap-test-inline">
+                <input value={form.supplier} onChange={(event) => setForm((current) => ({ ...current, supplier: event.target.value }))} placeholder="e.g. ZA01 or 21000281" spellCheck={false} />
+                <button type="button" className="button button-outline button-compact" disabled={vendorLoading || !form.companyCode} onClick={() => void lookupSupplier()}>
+                  {vendorLoading ? "…" : "Lookup"}
+                </button>
+              </div>
+              {vendorWarning && <small className="ap-test-hint warn">{vendorWarning}</small>}
+              {showVendors && vendors.length > 0 && <div className="ap-test-vendor-list">
+                {vendors.map((vendor) => <button type="button" key={vendor.supplierId} onClick={() => { setForm((current) => ({ ...current, supplier: vendor.supplierId })); setShowVendors(false); }}>
+                  <b>{vendor.supplierId}</b><span>{vendor.name}</span><small>{vendor.country}</small>
+                </button>)}
+              </div>}
+              {journal.vendor_name && <small className="ap-test-hint">Journal vendor: {journal.vendor_name}</small>}
+            </label>
+            <label className="settings-field">
+              <span>Reference</span>
+              <input value={form.reference} onChange={(event) => setForm((current) => ({ ...current, reference: event.target.value }))} spellCheck={false} />
+              {referenceChanged && <small className="ap-test-hint warn">Reference changed from {defaultReference}. The AP invoice monitor matches SAP DocumentReferenceID to this exact reference (case-insensitive).</small>}
+            </label>
+            <label className="settings-field"><span>Invoice Date</span><input type="date" value={form.documentDate} onChange={(event) => setForm((current) => ({ ...current, documentDate: event.target.value }))} /></label>
+            <label className="settings-field"><span>Posting Date</span><input type="date" value={form.postingDate} onChange={(event) => setForm((current) => ({ ...current, postingDate: event.target.value }))} /></label>
+            <label className="settings-field"><span>Currency</span><input value={form.currency} readOnly /></label>
+            <label className="settings-field"><span>Gross Amount</span><input value={form.grossAmount} readOnly /></label>
+            <label className="settings-field"><span>Document Header Text (max 25)</span><input maxLength={25} value={form.headerText} onChange={(event) => setForm((current) => ({ ...current, headerText: event.target.value.slice(0, 25) }))} /></label>
+            <div className="settings-field">
+              <span>Tax Handling</span>
+              <div className="ap-test-toggle">
+                <button type="button" className={form.taxHandling === "gross" ? "active" : ""} onClick={() => setForm((current) => ({ ...current, taxHandling: "gross" }))}>Gross amounts</button>
+                <button type="button" className={form.taxHandling === "net" ? "active" : ""} onClick={() => setForm((current) => ({ ...current, taxHandling: "net" }))}>Net amounts</button>
+              </div>
+            </div>
+          </div>
+
+          <div className="ap-test-section">
+            <h3>Line items</h3>
+            <div className="table-wrap">
+              <table className="invoice-table ap-test-table">
+                <thead><tr>
+                  <th>G/L Account</th><th>Description</th><th>Cost Center</th><th>Tax Code</th><th>Net / Gross Amount</th><th>Line Text</th>
+                </tr></thead>
+                <tbody>
+                  {lines.map((line, index) => <tr key={index}>
+                    <td><input value={line.glAccount} onChange={(event) => updateLine(index, { glAccount: event.target.value })} onBlur={(event) => void lookupGl(index, event.target.value)} spellCheck={false} /></td>
+                    <td>
+                      <input value={line.description} readOnly placeholder="Auto-filled from SAP" />
+                      {line.costCenterRequired && <small className="ap-test-hint warn">Cost center required</small>}
+                      {!line.costCenterRequired && line.lookupWarning && <small className="ap-test-hint warn">{line.lookupWarning}</small>}
+                    </td>
+                    <td>
+                      <input value={line.costCenter} onChange={(event) => updateLine(index, { costCenter: event.target.value })} spellCheck={false} />
+                      {line.costCenterRequired && !line.costCenter.trim() && <small className="ap-test-hint warn">Required for this account</small>}
+                    </td>
+                    <td>
+                      <select value={line.taxCode} onChange={(event) => updateLine(index, { taxCode: event.target.value })}>
+                        {countryTaxCodes.map((code) => <option key={code.code} value={code.code}>{code.code} — {code.description}</option>)}
+                        {!countryTaxCodes.some((code) => code.code === line.taxCode) && <option value={line.taxCode}>{line.taxCode}</option>}
+                      </select>
+                    </td>
+                    <td><input type="number" min="0" step="0.01" value={line.amount} onChange={(event) => updateLine(index, { amount: event.target.value })} /></td>
+                    <td><input value={line.text} onChange={(event) => updateLine(index, { text: event.target.value })} /></td>
+                  </tr>)}
+                </tbody>
+              </table>
+            </div>
+            {!balanced && <div className="ap-test-unbalanced" role="alert">
+              {form.taxHandling === "gross" && Math.abs(lineTotal - headerGross) > 0.01
+                ? `Lines total ${money(lineTotal, form.currency)} but the journal gross amount is ${money(headerGross, form.currency)}. Adjust line amounts to balance before posting.`
+                : "Net + Tax does not equal Gross. Review the tax code and line amounts."}
+            </div>}
+            <div className="ap-test-summary">
+              <span>Net <b>{money(netCalc, form.currency || "SGD")}</b></span>
+              <span>+ Tax <b>{money(taxCalc, form.currency || "SGD")}</b>{primaryTaxCode?.reverseCharge ? " (reverse charge)" : ""}</span>
+              <span>= Gross <b>{money(grossCalc, form.currency || "SGD")}</b></span>
+              <span className="ap-test-summary-meta">Tax code {primaryTaxCode?.code ?? "-"} · {taxCountry}</span>
+            </div>
+          </div>
+
+          <div className="settings-actions ap-test-actions">
+            <button type="button" className="button button-primary" disabled={!canPost} onClick={() => void postInvoice()}>
+              {posting ? <><span className="button-spinner" /> Posting to SAP…</> : "Post Test AP Invoice to SAP"}
+            </button>
+            {result?.success && <>
+              <button type="button" className="button button-outline" disabled={polling} onClick={() => void pollNow()}>
+                {polling ? <><span className="button-spinner" /> Polling…</> : "Poll SAP Now"}
+              </button>
+              <Link className="button button-outline" to="/reversal" state={{ journalId: journal.id }}>Open Reversal Center →</Link>
+            </>}
+          </div>
+
+          {result?.success && <div className="success-banner ap-test-success" role="status">
+            <div>
+              <b>AP invoice posted:</b> {result.apInvoiceDocumentNumber} · Method: {result.methodUsed === "odata" ? "OData" : "SOAP"} · {result.sapMessage}
+            </div>
+            {result.rawResponse && <details className="sap-response-details"><summary>View raw SAP response</summary><pre className="settings-pre">{result.rawResponse}</pre></details>}
+          </div>}
+          {result && !result.success && <div className="ap-test-error" role="alert">
+            <b>SAP rejected the AP invoice</b>
+            <ul>{result.errors.map((message, index) => <li key={index}>{message}</li>)}</ul>
+            {result.rawResponse && <details className="sap-response-details"><summary>View raw SAP response</summary><pre className="settings-pre">{result.rawResponse}</pre></details>}
+          </div>}
+        </>}
+      </div>}
+    </section>
+  </>;
+}
+
 function Settings() {
   const [downloading, setDownloading] = useState({ single: false, bulk: false });
   const [error, setError] = useState("");
@@ -2235,6 +2682,7 @@ function Settings() {
           })()}
         </div>
       </div>
+      <ApInvoiceTestCard />
     </section>
   </div>;
 }

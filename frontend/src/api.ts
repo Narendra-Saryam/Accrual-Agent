@@ -1,4 +1,7 @@
 import type {
+  ApGlLookup,
+  ApTaxCode,
+  ApVendorLookup,
   AuditLog,
   DueReversal,
   EditableInvoiceFields,
@@ -10,6 +13,8 @@ import type {
   Prediction,
   ReversalExecutionResult,
   ReversalPollResult,
+  TestApInvoicePayload,
+  TestApInvoiceResult,
   TermContractResult,
   TermContractRecommendation,
   ValidationResult,
@@ -166,7 +171,7 @@ export const api = {
     request<{ total: number }>("/accruals/propose", { method: "POST", body: JSON.stringify(body) }),
   createJournal: (body: { period: string; companyCode: string; currency: string; lineIds: string[]; confirmedLineIds: string[]; lowConfidenceConfirmed: boolean }) =>
     request<Journal>("/journals", { method: "POST", body: JSON.stringify(body) }),
-  journals: () => request<Journal[]>("/journals"),
+  journals: (status?: string) => request<Journal[]>(status ? `/journals?status=${encodeURIComponent(status)}` : "/journals"),
   journal: (id: string) => request<Journal>(`/journals/${encodeURIComponent(id)}`),
   linkedDocuments: (id: string) =>
     request<LinkedDocumentsResponse>(`/journals/${encodeURIComponent(id)}/linked-documents`),
@@ -231,4 +236,16 @@ export const api = {
     if (fiscalYear) params.set("fiscalYear", fiscalYear);
     return requestRaw(`/settings/read/gl-items?${params.toString()}`);
   },
+  apVendors: (companyCode = "") => {
+    const suffix = companyCode ? `?companyCode=${encodeURIComponent(companyCode)}` : "";
+    return request<ApVendorLookup>(`/settings/ap-invoice/vendors${suffix}`);
+  },
+  apGlLookup: (companyCode: string, glAccount: string) =>
+    request<ApGlLookup>(`/settings/ap-invoice/gl-lookup?${new URLSearchParams({ companyCode, glAccount })}`),
+  apTaxCodes: (country = "") => {
+    const suffix = country ? `?country=${encodeURIComponent(country)}` : "";
+    return request<ApTaxCode[]>(`/settings/ap-invoice/tax-codes${suffix}`);
+  },
+  postTestApInvoice: (body: TestApInvoicePayload) =>
+    request<TestApInvoiceResult>("/settings/ap-invoice/post-test", { method: "POST", body: JSON.stringify(body) }),
 };

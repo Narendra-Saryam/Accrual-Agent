@@ -76,6 +76,19 @@ test("AP invoice matching ignores the accrual document itself and type SA docume
   assert.equal(selectApInvoiceCandidate(rows.slice(0, 2), "INV100041936", "0100000010"), undefined);
 });
 
+test("AP invoice matching compares references case-insensitively", () => {
+  const rows = [
+    { AccountingDocument: "100000013", AccountingDocumentType: "SA", DocumentReferenceID: "IN26G04376" },
+    { AccountingDocument: "1900000025", AccountingDocumentType: "KR", DocumentReferenceID: "JRN-60B708EA" },
+  ];
+  const match = selectApInvoiceCandidate(
+    rows,
+    { reference: "JRN-60b708ea", invoiceNumber: "IN26G04376" },
+    "0100000013",
+  );
+  assert.equal(match?.AccountingDocument, "1900000025");
+});
+
 test("AP invoice matching prefers the referenced invoice number", () => {
   const rows = [
     { AccountingDocument: "1900000001", AccountingDocumentType: "KR", DocumentReferenceID: "OTHER" },
@@ -83,4 +96,25 @@ test("AP invoice matching prefers the referenced invoice number", () => {
   ];
   const match = selectApInvoiceCandidate(rows, "INV-123", "0100000000");
   assert.equal(match?.AccountingDocument, "1900000002");
+});
+
+test("AP invoice matching falls back to invoice_number when reference is null", () => {
+  const rows = [
+    { AccountingDocument: "1900000025", AccountingDocumentType: "KR", DocumentReferenceID: "IN26G04376" },
+  ];
+  const match = selectApInvoiceCandidate(
+    rows,
+    { reference: null, invoiceNumber: "in26g04376" },
+    "0100000013",
+  );
+  assert.equal(match?.AccountingDocument, "1900000025");
+});
+
+test("AP invoice matching ignores documents without a reference", () => {
+  const rows = [
+    { AccountingDocument: "1900000026", AccountingDocumentType: "KR", DocumentReferenceID: "" },
+    { AccountingDocument: "1900000027", AccountingDocumentType: "KR" },
+  ];
+  const match = selectApInvoiceCandidate(rows, { reference: "JRN-60b708ea", invoiceNumber: "IN26G04376" }, "0100000013");
+  assert.equal(match, undefined);
 });

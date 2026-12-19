@@ -13,8 +13,10 @@ import { sendSapError } from "../services/sapService";
 import { generateZfiu6010, zfiu6010Filename } from "../services/Zfiu6010Generator";
 import { asyncHandler, HttpError, pathParam } from "../types";
 
-export const journals = asyncHandler(async (_req, res) => {
-  res.json(await listJournals());
+export const journals = asyncHandler(async (req, res) => {
+  const status = typeof req.query.status === "string" ? req.query.status.trim() : "";
+  const rows = await listJournals();
+  res.json(status ? rows.filter((row) => row.status === status) : rows);
 });
 
 export const journalById = asyncHandler(async (req, res) => {

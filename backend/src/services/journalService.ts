@@ -33,8 +33,8 @@ export async function createJournal(body: {
   const { proposeAccrual } = await import("./accrualService");
   const proposal = await proposeAccrual(body);
   // FR-51: accruals post on the last day of the journal period and are scheduled
-  // to reverse on the first day of the following month. SAP receives a dummy
-  // far-future reversal date; the real reversal is driven by AP invoice detection.
+  // to reverse on the first day of the following month. SAP posts them as normal
+  // documents behind a SAP reversal; the real reversal is driven by AP invoice detection.
   const postingDate = lastDayOfMonth(proposal.period);
   const reversalDate = firstDayOfNextMonth(postingDate);
   const reversalReason = defaultReversalReason();
@@ -109,7 +109,7 @@ export async function getJournal(id: string) {
   const { rows } = await pool.query(
     `SELECT j.*,
       COALESCE(json_agg(json_build_object(
-        'invoiceId', i.id, 'invoiceNumber', i.invoice_number, 'vendorName', i.vendor_name,
+        'invoiceId', i.id, 'invoiceNumber', i.invoice_number, 'vendorName', i.vendor_name, 'vendorNumber', i.vendor_number,
         'glAccount', jl.debit_account, 'glDescription', i.gl_account_description,
         'amount', jl.amount, 'creditAccount', jl.credit_account,
         'costCenter', i.cost_center, 'wbs', i.wbs, 'taxCode', i.tax_code,
@@ -305,7 +305,9 @@ export async function getLinkedDocuments(id: string) {
   const apCompany = (journal.ap_invoice_company_code as string | null) ?? journal.company_code;
   const apFiscalYear = (journal.ap_invoice_fiscal_year as string | null) ?? baseFiscalYear;
   const reversalFiscalYear = String(
-    journal.reversal_date ?? `${journal.intended_reversal_period ?? journal.period}-01`,
+    journal.reversal_period
+      ?? journal.reversal_date
+      ?? `${journal.intended_reversal_period ?? journal.period}-01`,
   ).slice(0, 4);
 
   const loadItems = async (documentNumber: string | null, companyCode: string, fiscalYear: string) => {
@@ -335,6 +337,7 @@ export async function getLinkedDocuments(id: string) {
     reversalStatus: journal.reversal_status,
     intendedReversalPeriod: journal.intended_reversal_period,
     reversalPeriod: journal.reversal_period,
+    reversalFiscalYear,
     reversalError: journal.reversal_error,
     apInvoicePostedAt: journal.ap_invoice_posted_at,
     apInvoiceCompanyCode: apCompany,
